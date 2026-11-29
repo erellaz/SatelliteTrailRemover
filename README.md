@@ -86,7 +86,7 @@ The goal of the project was a satellite trail removal solution with the followin
 - no false positive,
 - and a removal that reveals the underlying data, when possible.
 
-There was another problem: my Moravian C100 exhibits some slight sensor banding on underexposed images, and I had developed an efficient [Fourier deband](https://github.com/erellaz/Fourier_Deband_for_PixInsight) to take care of the problem. I wanted the deband to be deployed (optionally) alongside the satellite remover in a WBPP style workflow, because I believe both belong to the pre-stack workflow.
+There was another problem: my Moravian C5-100 exhibits some slight sensor banding on underexposed images, and I had developed an efficient [Fourier deband](https://github.com/erellaz/Fourier_Deband_for_PixInsight) to take care of the problem. I wanted the deband to be deployed (optionally) alongside the satellite remover in a WBPP style workflow, because I believe both belong to the pre-stack workflow.
 
 ## Method
 
