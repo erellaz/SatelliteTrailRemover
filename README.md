@@ -134,12 +134,7 @@ And of course there is the limit of not having enough frames for the winsorized 
 
 ## Requirements and test status
 
-Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows. DebandDesat_WBPP and Deband_WBPP have not yet run inside
-PixInsight: they were tested in Node.js against WBPP's own pipeline code, with mocks of the PixInsight classes. The
-drizzle support of Desat_WBPP 1.5 and DebandDesat_WBPP 1.1 (trails also removed from the frames drizzle reads) has
-not yet run inside PixInsight either: it was tested in Node.js, with mocks and on the frames of a real WBPP run. Nor has
-the removal of saturated trails of Desat 3.1 (in the WBPP builders from Desat_WBPP 1.6 and DebandDesat_WBPP 1.2): it was
-tested in Node.js, on real frames with saturated trails added.
+Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows.
 
 ## Files in this repository
 
