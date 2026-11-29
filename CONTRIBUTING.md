@@ -16,7 +16,9 @@ By contributing you agree that your contribution is released under the project's
 | `Deband.js` | Standalone banding removal script (Script › BlackRig › Deband). Saves the parameters used by the deband step of `DebandDesat_WBPP.js`. Its own core (`FD_` functions, between the same markers). |
 | `DebandDesat_WBPP.js` | The WBPP builder with two steps: Deband before registration, and the trail step of `Desat_WBPP.js` after it. Built from that file (trail step, verbatim) and Deband 2.1's core (verbatim). |
 | `Deband_WBPP.js` | The WBPP builder with the deband step only. **Generated** from `DebandDesat_WBPP.js` by `tools/make_Deband_WBPP.py` (Python 3): never edit it by hand; run the tool after any change of `DebandDesat_WBPP.js`. |
-| `tests/test_builder.js` | End-to-end test of the WBPP trail step in Node.js (82 checks); runs on `Desat_WBPP.js` and on `DebandDesat_WBPP.js`. |
+| `tests/test_builder.js` | End-to-end test of the WBPP trail step in Node.js (92 checks), drizzle included; runs on `Desat_WBPP.js` and on `DebandDesat_WBPP.js`. |
+| `tests/test_saturated_trail.js` | Test of the removal of saturated trails (11 checks) on a synthetic frame: a full-length trail across a star saturated in the stack, a faint trail with a saturated flare, a short saturated segment at the frame edge; saturated star cores untouched; option off = 3.0; no change without a saturated trail. Fails on Desat 3.0. |
+| `tests/test_drizzle.js` | Test of the drizzle code of the trail step (22 checks): `.xdrz` reading and rewriting, and the mapping of the removed trail back to the frame drizzle reads, on frames registered with real rotations. Also checks that the section is identical in both builders. |
 | `tests/test_adaptivesubtraction.js` | Test suite of `AdaptiveSubtraction.js` (17 checks): use cases, star test, robust norms, masks, speed. Writes `results.json`, the source of every number in `AdaptiveSubtraction_how_it_works.docx`. |
 | `tests/test_debanddesat.js` | End-to-end test of the deband step of `DebandDesat_WBPP.js` (41 checks); also runs on `Deband_WBPP.js` (38 checks: no trail step). |
 | `tests/check_core.js` | Checks that a builder contains the same numerical core as the standalone script. |
@@ -47,7 +49,10 @@ node tests/check_core.js Deband.js Deband_WBPP.js
    the gain and sigma clipping. The residual r = frame − fit keeps noise, star mismatches and trails.
 2. **Significance and weight** (`STR_residualWeight`): smoothed residual divided by a noise term that grows on
    structure present in the stack (stars), giving a weight map w between 0 and 1.
-3. **Saturation guard** (`STR_saturationProtect`): w = 0 around saturated pixels.
+3. **Saturation guard** (`STR_saturationProtect`): w = 0 around saturated stars: pixels saturated in the stack,
+   and patches saturated in the frame that lie on a star of the stack. A saturated patch of the frame on the sky of
+   the stack (3.1, `P.satTrails`) gets w = 1 instead (replaced by the matched stack), and one at least 50 px long is
+   added to the detected trails (`STR_satTrailRegion`).
 4. **Detection** (`STR_detectTrails`): Radon line search on the binned residual, elongated-blob test, line
    refinement (including double and parallel trails), along-track trail model (`STR_lineModel`).
 5. **Correction**: cleaned = frame − (w·r + (1 − w)·T) inside the detected trails only. Frames without a trail
@@ -114,6 +119,8 @@ node --max-old-space-size=8000 tests/test_builder.js Desat_WBPP.js <empty work f
 node --max-old-space-size=8000 tests/test_builder.js DebandDesat_WBPP.js <empty work folder>
 node --max-old-space-size=8000 tests/test_debanddesat.js DebandDesat_WBPP.js <empty work folder>
 node --max-old-space-size=8000 tests/test_debanddesat.js Deband_WBPP.js <empty work folder>
+node tests/test_drizzle.js
+node --max-old-space-size=8000 tests/test_saturated_trail.js Desat.js
 node tests/test_adaptivesubtraction.js --out <folder>
 ```
 
@@ -168,7 +175,11 @@ abandoned.
   been flagged as having a "trail" along the border (harmless, but a false detection). Open to improvement.
 - **WBPP's drizzle-file check:** after every light integration, drizzle on or off, WBPP checks that each frame's
   `.xdrz` file was updated, and reports frames whose file was not as excluded. The step copies the `.xdrz` next to
-  each cleaned frame and points WBPP at the copy when drizzle is off.
+  each cleaned frame and points WBPP at the copy (with drizzle on, only once the frame drizzle reads is cleaned).
+- **Drizzle reads the frames before registration:** the `.xdrz` names them (`SourceImage`) with the matrix from
+  registered to source pixel indices (`AlignmentMatrix`, no half-pixel shift; checked on real frames, flipped and
+  not). The code between `// ==== DRIZZLE BEGIN` and `// ==== DRIZZLE END` maps the removed trail back (Lanczos-3)
+  and is identical in both builders (`tests/test_drizzle.js` checks it).
 - **WBPP's cache works by file date:** modifying files in `registered/` makes WBPP register them again on its next
   run. Hence the separate `detrailed/` folder.
 - **The reference rejection must not follow the master's:** a gentle rejection for the master must not weaken
@@ -196,6 +207,7 @@ abandoned.
   which would lower the noise of the model for faint trails.
 - Cleaning single images without a stack, from satellite ephemerides or a star-catalogue render (section 13 of
   the manual).
-- Drizzle support. Drizzle currently reads the calibrated frames, so trails come back in a drizzle master.
+- Drizzle with distortion correction (splines in the `.xdrz`) and with CFA sources, which the drizzle support does
+  not handle yet.
 - Real-data test sets with known trails, especially faint ones, trails crossing bright nebulae, and colour (OSC)
   data.

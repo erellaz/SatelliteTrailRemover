@@ -40,11 +40,17 @@
 // match is re-fitted with the trails excluded (the first fit absorbed part of the wings),
 // and the along-track model is protected against stars at its edges (one-sided margin
 // level repaired from its own running median; outer bins held to the line's mean
-// profile; other detected lines excluded).  Off = v2.9 results, bit for bit.
+// profile; other detected lines excluded).  Off = v2.9 results, bit for bit.  Renamed Desat
+// (was SatelliteTrailRemover); saved settings carry over.
+// v3.1: saturated trails are removed (option "Remove saturated trails", on by default).  Before,
+// the saturation guard protected every saturated pixel, so a trail bright enough to saturate was
+// left in the frame.  Now a patch saturated in the sub only is protected only if it lies on a star
+// of the stack; a saturated patch on the sky is replaced by the matched stack, and one at least
+// 50 px long is a trail detection by itself (short saturated segments the line and blob tests
+// miss).  Frames without a saturated patch on the sky: results unchanged.
 // Interactive mode modifies the selected views in place, with undo.
 //
-// Version 3.0
-//   Renamed Desat (was SatelliteTrailRemover); processing and saved settings unchanged.
+// Version 3.1
 // Author: Erellaz
 // License: MIT (see the LICENSE file next to this script)
 // Documentation: Desat_how_it_works.docx (next to this file)
@@ -68,7 +74,7 @@
 #include <pjsr/StdIcon.jsh>
 #include <pjsr/StdButton.jsh>
 
-#define STR_VERSION   "3.0"
+#define STR_VERSION   "3.1"
 
 // ============================================================================
 // ==== CORE BEGIN
@@ -491,9 +497,14 @@ var STR_HP_RADIUS = 4;          // box radius of the model high-pass (star scale
 //  per 64-px block, the minimum of the 8x8-px cell means (valid cells only);
 //  then the minimum over 5x5 blocks (excludes halos up to ~150 px); then a
 //  2-pass 3x3 box blur of the block grid; bilinear to full resolution.
-// Returns Float32Array.
+// Returns Float32Array.  STR_skyGrid returns the block grid {g, BW, BH, bs} (3.1).
 // ---------------------------------------------------------------------------
 function STR_skyBackground(img, valid, W, H) {
+   var sg = STR_skyGrid(img, valid, W, H);
+   return STR_expandGrid(sg.g, sg.BW, sg.BH, sg.bs, W, H);
+}
+
+function STR_skyGrid(img, valid, W, H) {
    var bs = 64, cs = 8, nb = 2, BIG = 1e30;
    var BW = Math.ceil(W / bs), BH = Math.ceil(H / bs), nB = BW * BH;
    var g = new Float64Array(nB);
@@ -553,7 +564,7 @@ function STR_skyBackground(img, valid, W, H) {
       }
       src = dst;
    }
-   return STR_expandGrid(src, BW, BH, bs, W, H);
+   return { g: src, BW: BW, BH: BH, bs: bs };
 }
 
 function STR_residualWeight(sub, diff, valid, W, H, P, log, dump) {
@@ -654,28 +665,133 @@ function STR_residualWeight(sub, diff, valid, W, H, P, log, dump) {
 
 // ---------------------------------------------------------------------------
 // Saturation protection map: 1 where sub or stack >= satLevel, dilated by
-// satGrow and feathered by featherRadius.  Returns Float32Array, or null if
-// no pixel is saturated.
+// satGrow and feathered by featherRadius.
+// 3.1 (P.satTrails, default on): a patch saturated in the sub (8-connected) is protected only if
+// it lies on a star of the stack: at least half of its pixels have stack - sky >= STR_SAT_STARQ x
+// (satLevel - sky), sky = local sky background of the stack.  Any other saturated patch of the sub
+// is a transient on the sky (satellite trail, flare, aircraft): the sub holds no information there,
+// so it is returned in `trans` and replaced by the matched stack (weight forced to 1) like any
+// bright trail core, also inside the protection ring of a star saturated in the stack (a clipped
+// sub pixel holds no information there either).  Pixels saturated in the stack stay protected.
+// A transient patch at least STR_SAT_MINLEN px long (bounding-box diagonal) is a saturated trail
+// (trans = 2, listed in `patches`): it is a detection by itself, whatever the line and blob tests
+// find.  Shorter ones (trans = 1: cosmic rays, hot pixels) are only replaced inside a detected
+// trail.  satTrails off = 3.0.
+// Returns {sp: Float32Array or null, trans: Uint8Array or null, nTrans, nTransPatch,
+//          patches: [{len, wid, cx, cy, n}]}.
 // ---------------------------------------------------------------------------
+var STR_SAT_STARQ = 0.05;
+var STR_SAT_STARFRAC = 0.5;
+var STR_SAT_MINLEN = 50;
+
 function STR_saturationProtect(sub, stack, valid, W, H, P, log) {
    var N = W * H;
    var lev  = STR_num(P.satLevel, 0.95);
    var g    = Math.round(STR_num(P.satGrow, 8));
    var f    = Math.round(STR_num(P.featherRadius, 2));
+   var sepT = P.satTrails !== false;
    if (g < 0) g = 0;
    if (f < 0) f = 0;
-   var m = new Float32Array(N), i, n = 0;
+   var m = new Float32Array(N), i, n = 0, nSub = 0, st = null;
    for (i = 0; i < N; i++) {
-      if (valid[i] && (sub[i] >= lev || stack[i] >= lev)) { m[i] = 1; n++; }
+      if (!valid[i]) continue;
+      if (stack[i] >= lev || (!sepT && sub[i] >= lev)) { m[i] = 1; n++; }
+      else if (sepT && sub[i] >= lev) {
+         if (st === null) st = new Uint8Array(N);
+         st[i] = 1; nSub++;
+      }
    }
-   if (n === 0) { if (log) log("Saturation guard: no pixel >= " + lev); return null; }
+   var trans = null, nTrans = 0, nTP = 0, nStarP = 0, patches = [];
+   if (nSub > 0) {
+      // Saturated patches of the sub (not saturated in the stack): star or transient
+      var sky = STR_skyGrid(stack, valid, W, H), q = new Int32Array(nSub), qh, qt = 0, k;
+      var x, y, dx, dy, nx, ny, nb, nBright, idx, x0, x1, y0, y1, sx, sy, ext, tv;
+      var bright = function(id) {
+         var bx = Math.floor((id % W) / sky.bs), by = Math.floor(Math.floor(id / W) / sky.bs), sk;
+         if (bx >= sky.BW) bx = sky.BW - 1;
+         if (by >= sky.BH) by = sky.BH - 1;
+         sk = sky.g[by * sky.BW + bx];
+         return stack[id] - sk >= STR_SAT_STARQ * (lev - sk);
+      };
+      for (i = 0; i < N; i++) {
+         if (st[i] !== 1) continue;
+         qh = qt; q[qt++] = i; st[i] = 2;
+         for (k = qh; k < qt; k++) {
+            idx = q[k]; x = idx % W; y = (idx - x) / W;
+            for (dy = -1; dy <= 1; dy++) {
+               ny = y + dy; if (ny < 0 || ny >= H) continue;
+               for (dx = -1; dx <= 1; dx++) {
+                  nx = x + dx; if (nx < 0 || nx >= W) continue;
+                  nb = ny * W + nx;
+                  if (st[nb] === 1) { st[nb] = 2; q[qt++] = nb; }
+               }
+            }
+         }
+         nBright = 0;
+         for (k = qh; k < qt; k++) if (bright(q[k])) nBright++;
+         if (nBright >= STR_SAT_STARFRAC * (qt - qh)) {
+            for (k = qh; k < qt; k++) m[q[k]] = 1;
+            n += qt - qh; nStarP++;
+         } else {
+            if (trans === null) trans = new Uint8Array(N);
+            x0 = W; x1 = -1; y0 = H; y1 = -1; sx = 0; sy = 0;
+            for (k = qh; k < qt; k++) {
+               idx = q[k]; x = idx % W; y = (idx - x) / W; sx += x; sy += y;
+               if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+            ext = Math.sqrt((x1 - x0 + 1) * (x1 - x0 + 1) + (y1 - y0 + 1) * (y1 - y0 + 1));
+            tv = (ext >= STR_SAT_MINLEN) ? 2 : 1;
+            for (k = qh; k < qt; k++) trans[q[k]] = tv;
+            if (tv === 2) patches.push({ len: ext, wid: (qt - qh) / ext, cx: sx / (qt - qh), cy: sy / (qt - qh), n: qt - qh });
+            nTrans += qt - qh; nTP++;
+         }
+      }
+      st = null; q = null;
+   }
+   if (log && sepT && nSub > 0) {
+      log("Saturation guard: " + nSub + " px saturated in the sub only: " + nStarP + " patch(es) on stars (protected), "
+         + nTP + " on the sky (" + nTrans + " px: saturated trail, flare or cosmic ray, replaced by the matched stack)");
+      for (k = 0; k < patches.length; k++) {
+         log("  saturated trail patch " + (k + 1) + ": " + patches[k].n + " px, length " + Math.round(patches[k].len)
+            + " px, centre (" + Math.round(patches[k].cx) + "," + Math.round(patches[k].cy) + ")");
+      }
+   }
+   if (n === 0) {
+      if (log) log("Saturation guard: no protected pixel >= " + lev);
+      return { sp: null, trans: trans, nTrans: nTrans, nTransPatch: nTP, patches: patches };
+   }
    m = STR_maxFilter(m, W, H, g + f);
    if (f > 0) m = STR_boxBlur(m, W, H, f);
    var cnt = 0;
    for (i = 0; i < N; i++) if (m[i] > 0) cnt++;
    if (log) log("Saturation guard: " + n + " px >= " + lev + ", protected " + cnt
       + " px (grow " + g + ")");
-   return m;
+   return { sp: m, trans: trans, nTrans: nTrans, nTransPatch: nTP, patches: patches };
+}
+
+// ---------------------------------------------------------------------------
+// 3.1: allowed region of the saturated trail patches (trans = 2): the 8-connected
+// component(s) of w > 0 that contain them (core + significant wings), set to 1 in `region`
+// (created if null).  Returns region.
+// ---------------------------------------------------------------------------
+function STR_satTrailRegion(trans, w, W, H, region) {
+   var N = W * H, i, nw = 0, k, qt = 0, idx, x, y, dx, dy, nx, ny, nb;
+   for (i = 0; i < N; i++) if (w[i] > 0 || trans[i] === 2) nw++;
+   var q = new Int32Array(nw), seen = new Uint8Array(N);
+   if (region === null) region = new Float32Array(N);
+   for (i = 0; i < N; i++) if (trans[i] === 2) { seen[i] = 1; q[qt++] = i; }
+   for (k = 0; k < qt; k++) {
+      idx = q[k]; region[idx] = 1; x = idx % W; y = (idx - x) / W;
+      for (dy = -1; dy <= 1; dy++) {
+         ny = y + dy; if (ny < 0 || ny >= H) continue;
+         for (dx = -1; dx <= 1; dx++) {
+            nx = x + dx; if (nx < 0 || nx >= W) continue;
+            nb = ny * W + nx;
+            if (!seen[nb] && w[nb] > 0) { seen[nb] = 1; q[qt++] = nb; }
+         }
+      }
+   }
+   return region;
 }
 
 // ===========================================================================
@@ -1449,16 +1565,20 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
    var rw = STR_residualWeight(sub, as.diff, vm.mask, W, H, P, log, dump);
    var w = rw.weight, diff = as.diff;
 
-   // Saturation guard (v2.3): saturated pixels carry no information (a trail
+   // Saturation guard (v2.3): saturated stars carry no information (a trail
    // cannot add to a clipped pixel) and their residual is meaningless, so the
-   // weight is forced to 0 there.  Only the weight changes.
+   // weight is forced to 0 there.  3.1: a saturated patch on the sky of the
+   // stack (saturated trail) gets weight 1 instead: replaced by the matched stack.
+   var sp = null, satTrans = null, nSatTrans = 0, satPatches = [];
    if (P.satGuard !== false) {
-      var sp = STR_saturationProtect(sub, stack, vm.mask, W, H, P, log);
-      if (sp !== null) {
-         if (dump) dump("saturation_protect", sp);
+      var sg = STR_saturationProtect(sub, stack, vm.mask, W, H, P, log);
+      sp = sg.sp; satTrans = sg.trans; nSatTrans = sg.nTrans; satPatches = sg.patches;
+      if (sp !== null || satTrans !== null) {
+         if (dump && sp !== null) dump("saturation_protect", sp);
          rw.nAny = 0; rw.nFull = 0;
          for (var j = 0; j < N; j++) {
-            if (sp[j] > 0) w[j] *= 1 - sp[j];
+            if (sp !== null && sp[j] > 0) w[j] *= 1 - sp[j];
+            if (satTrans !== null && satTrans[j]) w[j] = 1;
             if (w[j] > 1e-4) { rw.nAny++; if (w[j] >= 0.999) rw.nFull++; }
             else w[j] = 0;
          }
@@ -1472,10 +1592,19 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
       var refit = (P.refitOffset === true) ? function(ex) {
          return STR_adaptiveSubtract(sub, stack, vm.mask, W, H, P, log, ex).diff;
       } : null;
-      det = STR_detectTrails(sub, stack, diff, vm.mask, w, (typeof sp !== "undefined") ? sp : null,
+      det = STR_detectTrails(sub, stack, diff, vm.mask, w, sp,
                              W, H, P, as.sigma, log, dump, refit);
       if (det.diff) diff = det.diff;
       lineT = det.lineT;
+      if (satPatches.length > 0) {
+         // 3.1: saturated trail patches are trails by themselves (allowed region + listed as blobs)
+         det.region = STR_satTrailRegion(satTrans, w, W, H, det.region);
+         for (i = 0; i < satPatches.length; i++) {
+            var spt = satPatches[i];
+            det.blobs.push({ len: spt.len, wid: spt.wid, cx: spt.cx, cy: spt.cy, saturated: true });
+         }
+         det.hasTrail = true;
+      }
       if (P.restrictToTrails !== false) {
          var reg = det.region;
          for (i = 0; i < N; i++) if (!(reg !== null && reg[i] > 0)) w[i] = 0;
@@ -1489,7 +1618,11 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
    }
 
    var removed = (P.wantRemoved || dump) ? new Float32Array(N) : null;
-   var rv, c, flux = 0;
+   var rv, c, flux = 0, nSatFix = 0;
+   if (satTrans !== null) {
+      for (i = 0; i < N; i++) if (satTrans[i] && w[i] >= 0.999) nSatFix++;
+      if (log) log("Saturated trail px replaced: " + nSatFix + " of " + nSatTrans);
+   }
    for (i = 0; i < N; i++) {
       if (w[i] === 0 && (lineT === null || lineT[i] === 0)) continue;
       rv = w[i] * diff[i];
@@ -1509,7 +1642,7 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
       diff: diff, weight: w, removed: removed,
       gainGrid: as.gainGrid, offsetGrid: as.offsetGrid,
       BW: as.BW, BH: as.BH, blockSize: as.blockSize,
-      nAny: rw.nAny, nFull: rw.nFull, removedFlux: flux,
+      nAny: rw.nAny, nFull: rw.nFull, removedFlux: flux, nSatFixed: nSatFix,
       trail: det ? { hasTrail: det.hasTrail, lines: det.lines, blobs: det.blobs } : null
    };
 }
@@ -1534,6 +1667,7 @@ var STR_defaults = {
    satGuard:      true,
    satLevel:      0.95,
    satGrow:       8,
+   satTrails:     true,    // 3.1: saturated patches on the sky of the stack are trails, removed
    // Residual subtraction
    smoothRadius:  2,
    sigmaLow:      4.0,
@@ -1580,7 +1714,7 @@ var STR_numKeys = [
 ];
 var STR_boolKeys = ["scaledPrior", "satGuard", "wantDiff", "wantWeight", "wantRemoved", "wantGainMap",
                     "dumpEnable", "detectEnable", "lineRemoval", "restrictToTrails", "wbppEnable",
-                    "wideTrails"];
+                    "wideTrails", "satTrails"];
 var STR_strKeys  = ["batchDir", "batchSuffix", "dumpDir", "wbppDir", "uiExpanded"];
 
 function STR_loadSettings(P) {
@@ -1725,7 +1859,7 @@ function STR_writeHistory(view, P, st) {
    var full = "Desat v" + STR_VERSION
       + " block=" + P.blockSize + " win=" + P.halfWin
       + " tau=" + P.tau + (P.scaledPrior ? "s" : "L") + " clip=" + P.clipSigma + "x" + P.clipIter
-      + (P.satGuard ? " sat=" + P.satLevel + "/" + P.satGrow : " sat=off")
+      + (P.satGuard ? " sat=" + P.satLevel + "/" + P.satGrow + (P.satTrails ? "/trails" : "") : " sat=off")
       + " smooth=" + P.smoothRadius + " ramp=" + P.sigmaLow + "-" + P.sigmaHigh
       + " struct=" + P.structTol + " bright=" + P.brightTol + " grow=" + P.growRadius + " feather=" + P.featherRadius
       + (P.detectEnable ? " detect=z" + P.detectZ + "/blob" + P.blobMinLen + "x" + P.blobMinAspect
@@ -1763,7 +1897,8 @@ function STR_trailSummary(tr) {
    }
    for (i = 0; i < tr.blobs.length; i++) {
       B = tr.blobs[i];
-      s.push("blob " + Math.round(B.len) + "x" + B.wid.toFixed(0) + " at (" + Math.round(B.cx) + "," + Math.round(B.cy) + ")");
+      s.push("blob " + Math.round(B.len) + "x" + B.wid.toFixed(0) + " at (" + Math.round(B.cx) + "," + Math.round(B.cy) + ")"
+         + (B.saturated ? " saturated" : ""));
    }
    return s.join("; ");
 }
@@ -2305,9 +2440,15 @@ function STR_Dialog() {
 
    this.satGuardCheck = new CheckBox(this.subtrGroup);
    this.satGuardCheck.text = "Saturation guard (never modify saturated stars)";
-   this.satGuardCheck.toolTip = "Pixels where the sub or the stack is at or above the level, plus "
-      + "the grow radius, are never modified. Saturated cores otherwise give large meaningless "
+   this.satGuardCheck.toolTip = "Saturated stars (pixels where the sub or the stack is at or above the level, "
+      + "plus the grow radius) are never modified. Saturated cores otherwise give large meaningless "
       + "residuals and get replaced.";
+   this.satTrailsCheck = new CheckBox(this.subtrGroup);
+   this.satTrailsCheck.text = "Remove saturated trails";
+   this.satTrailsCheck.toolTip = "On: a patch saturated in the sub but not on a star of the stack (a trail "
+      + "bright enough to saturate, a flare) is replaced by the matched stack; a saturated patch at least "
+      + "50 px long counts as a detected trail. Off: every saturated pixel of the sub is protected and "
+      + "saturated trails stay in the frame (Desat 3.0).";
    this.satLevelCtrl = numCtrl(this.subtrGroup, "Saturation level:", 0.5, 1.0, 3, 500,
       "Normalised level considered saturated (sub or stack).");
    this.satGrowCtrl = numCtrl(this.subtrGroup, "Saturation grow (px):", 0, 50, 0, 50,
@@ -2315,8 +2456,10 @@ function STR_Dialog() {
    this.satGuardCheck.onCheck = function(checked) {
       d.satLevelCtrl.enabled = checked;
       d.satGrowCtrl.enabled = checked;
+      d.satTrailsCheck.enabled = checked;
    };
    this.subtrGroup.sizer.add(this.satGuardCheck);
+   this.subtrGroup.sizer.add(this.satTrailsCheck);
    this.subtrGroup.sizer.add(this.satLevelCtrl);
    this.subtrGroup.sizer.add(this.satGrowCtrl);
 
@@ -2527,6 +2670,7 @@ function STR_Dialog() {
       d.satGuardCheck.checked = P.satGuard;
       d.satLevelCtrl.setValue(P.satLevel);
       d.satGrowCtrl.setValue(P.satGrow);
+      d.satTrailsCheck.checked = P.satTrails;
       d.satGuardCheck.onCheck(P.satGuard);
       d.smoothRadiusCtrl.setValue(P.smoothRadius);
       d.sigmaLowCtrl.setValue(P.sigmaLow);
@@ -2569,6 +2713,7 @@ function STR_Dialog() {
       P.satGuard      = d.satGuardCheck.checked;
       P.satLevel      = d.satLevelCtrl.value;
       P.satGrow       = Math.round(d.satGrowCtrl.value);
+      P.satTrails     = d.satTrailsCheck.checked;
       P.smoothRadius  = Math.round(d.smoothRadiusCtrl.value);
       P.sigmaLow      = d.sigmaLowCtrl.value;
       P.sigmaHigh     = d.sigmaHighCtrl.value;

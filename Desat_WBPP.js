@@ -12,8 +12,9 @@
 //      Pixel rejection removes the trails, so this stack is trail-free.
 //      Saved as <output>/detrailed/<group>/STR_reference.xisf.
 //   2. Every registered frame is matched to the reference and searched for
-//      trails with the Desat 3.0 method (adaptive match, line
-//      and blob detection, along-track removal, double trails, wide trails).
+//      trails with the Desat 3.1 method (adaptive match, line
+//      and blob detection, along-track removal, double trails, wide trails,
+//      saturated trails).
 //   3. A frame with a trail gets a cleaned copy in <output>/detrailed/<group>/
 //      (same file name) and WBPP continues with that copy: local normalization
 //      and integration see the cleaned frame.  Frames without trail are not
@@ -38,7 +39,9 @@
 // SETTINGS
 // The processing parameters are the ones saved by the standalone script
 // Desat (Script > BlackRig > Desat): run it
-// once, set the parameters, close it with OK or Cancel (both save).  Missing
+// once, set the parameters, close it with OK: they are saved first (with
+// no image open it then stops with "No stack image selected"); Cancel does
+// not save them.  Missing
 // settings fall back to the 3.0 defaults.  Trail detection and "modify only
 // detected trails" are always on here.  Read when the step runs.
 //
@@ -58,15 +61,19 @@
 // frame).  The console shows the memory available and the number used.  The
 // result does not depend on the number of threads.
 //
-// NOT CLEANED: drizzle.  Drizzle integration reads the calibrated frames
-// through the .xdrz files.  A cleaned copy gets a copy of its frame's .xdrz
-// (WBPP's integration needs one next to each file).  After integrating the
-// lights, WBPP checks that each frame's drizzle file was updated, even with
-// drizzle off.  With drizzle off, the step points WBPP at the copy, which
-// ImageIntegration updates.  With drizzle on, WBPP keeps checking the
-// registered frame's .xdrz, reports the cleaned frames as "excluded (drizzle
-// data not updated)" and leaves them out of the drizzle master; they are in
-// the master light.
+// DRIZZLE
+// Drizzle integration does not read the registered frames: each frame's .xdrz
+// names the frame it resamples (the calibrated frame before registration) and the alignment matrix to it.  With
+// drizzle enabled in WBPP, the trail removed from a registered frame is also
+// mapped back through that matrix (Lanczos-3) and subtracted from a copy of the
+// frame drizzle reads, written to <output>/detrailed/<group>/drizzle/ (same
+// file name).  The cleaned frame's .xdrz copy names that copy, and WBPP is
+// pointed at the .xdrz copy, which ImageIntegration updates: drizzle
+// integration then resamples the cleaned frame.  Not supported: drizzle data
+// with distortion correction (splines) or a CFA source.  Such a frame is left
+// out of the drizzle master (it is in the master light) and the console says
+// why.  With drizzle off nothing is written for drizzle; WBPP is pointed at
+// the .xdrz copy, which ImageIntegration updates.
 //
 // INSTALL
 // WBPP > Pipeline tab > Pipeline builder: enable it and select this file.
@@ -79,8 +86,15 @@
 // which reads this file as text and evaluates it.  No signature is needed:
 // WBPP does not check one on the files it evaluates.
 //
-// Version 1.4 (core: Desat 3.0)
+// Version 1.6 (core: Desat 3.1)
+//   1.6  core of Desat 3.1: saturated trails are removed ("Remove saturated
+//        trails" of the standalone dialog, on by default); frames without a
+//        saturated patch on the sky give the same results as 1.5, but the
+//        cache of earlier runs is not reused (the core version is in its key)
 //   Renamed Desat_WBPP.js (was SatelliteTrailRemover_WBPP.js); processing and cache unchanged.
+//   1.5  drizzle: trails are also removed from the frames drizzle
+//        integration reads (see DRIZZLE); the results of the registered
+//        frames and their cache are unchanged
 //   1.4  core of Desat 3.0: wide trails ("Follow faint trail
 //        wings" and "Max wing width" of the standalone dialog, on / 120 px by
 //        default); results change, so the cache of earlier runs is not reused
@@ -103,8 +117,8 @@ var STRW_REF_REJECTION  = "winsorized";   // "winsorized", "sigma" (plain sigma 
 var STRW_REF_SIGMA_LOW  = 4.0;
 var STRW_REF_SIGMA_HIGH = 2.5;            // lower = trails rejected more completely; with "wbpp": 0 keeps WBPP's value
 
-var STR_VERSION  = "3.0";   // Desat core below (verbatim copy of 3.0)
-var STRW_VERSION = "1.4";   // this WBPP builder
+var STR_VERSION  = "3.1";   // Desat core below (verbatim copy of 3.1)
+var STRW_VERSION = "1.6";   // this WBPP builder
 var STRW_CACHE_VERSION = "1.1";   // version of the results, part of the cache keys: bump when they change
 
 // The core is wrapped in a function so that its source text can be sent to the
@@ -530,9 +544,14 @@ var STR_HP_RADIUS = 4;          // box radius of the model high-pass (star scale
 //  per 64-px block, the minimum of the 8x8-px cell means (valid cells only);
 //  then the minimum over 5x5 blocks (excludes halos up to ~150 px); then a
 //  2-pass 3x3 box blur of the block grid; bilinear to full resolution.
-// Returns Float32Array.
+// Returns Float32Array.  STR_skyGrid returns the block grid {g, BW, BH, bs} (3.1).
 // ---------------------------------------------------------------------------
 function STR_skyBackground(img, valid, W, H) {
+   var sg = STR_skyGrid(img, valid, W, H);
+   return STR_expandGrid(sg.g, sg.BW, sg.BH, sg.bs, W, H);
+}
+
+function STR_skyGrid(img, valid, W, H) {
    var bs = 64, cs = 8, nb = 2, BIG = 1e30;
    var BW = Math.ceil(W / bs), BH = Math.ceil(H / bs), nB = BW * BH;
    var g = new Float64Array(nB);
@@ -592,7 +611,7 @@ function STR_skyBackground(img, valid, W, H) {
       }
       src = dst;
    }
-   return STR_expandGrid(src, BW, BH, bs, W, H);
+   return { g: src, BW: BW, BH: BH, bs: bs };
 }
 
 function STR_residualWeight(sub, diff, valid, W, H, P, log, dump) {
@@ -693,28 +712,133 @@ function STR_residualWeight(sub, diff, valid, W, H, P, log, dump) {
 
 // ---------------------------------------------------------------------------
 // Saturation protection map: 1 where sub or stack >= satLevel, dilated by
-// satGrow and feathered by featherRadius.  Returns Float32Array, or null if
-// no pixel is saturated.
+// satGrow and feathered by featherRadius.
+// 3.1 (P.satTrails, default on): a patch saturated in the sub (8-connected) is protected only if
+// it lies on a star of the stack: at least half of its pixels have stack - sky >= STR_SAT_STARQ x
+// (satLevel - sky), sky = local sky background of the stack.  Any other saturated patch of the sub
+// is a transient on the sky (satellite trail, flare, aircraft): the sub holds no information there,
+// so it is returned in `trans` and replaced by the matched stack (weight forced to 1) like any
+// bright trail core, also inside the protection ring of a star saturated in the stack (a clipped
+// sub pixel holds no information there either).  Pixels saturated in the stack stay protected.
+// A transient patch at least STR_SAT_MINLEN px long (bounding-box diagonal) is a saturated trail
+// (trans = 2, listed in `patches`): it is a detection by itself, whatever the line and blob tests
+// find.  Shorter ones (trans = 1: cosmic rays, hot pixels) are only replaced inside a detected
+// trail.  satTrails off = 3.0.
+// Returns {sp: Float32Array or null, trans: Uint8Array or null, nTrans, nTransPatch,
+//          patches: [{len, wid, cx, cy, n}]}.
 // ---------------------------------------------------------------------------
+var STR_SAT_STARQ = 0.05;
+var STR_SAT_STARFRAC = 0.5;
+var STR_SAT_MINLEN = 50;
+
 function STR_saturationProtect(sub, stack, valid, W, H, P, log) {
    var N = W * H;
    var lev  = STR_num(P.satLevel, 0.95);
    var g    = Math.round(STR_num(P.satGrow, 8));
    var f    = Math.round(STR_num(P.featherRadius, 2));
+   var sepT = P.satTrails !== false;
    if (g < 0) g = 0;
    if (f < 0) f = 0;
-   var m = new Float32Array(N), i, n = 0;
+   var m = new Float32Array(N), i, n = 0, nSub = 0, st = null;
    for (i = 0; i < N; i++) {
-      if (valid[i] && (sub[i] >= lev || stack[i] >= lev)) { m[i] = 1; n++; }
+      if (!valid[i]) continue;
+      if (stack[i] >= lev || (!sepT && sub[i] >= lev)) { m[i] = 1; n++; }
+      else if (sepT && sub[i] >= lev) {
+         if (st === null) st = new Uint8Array(N);
+         st[i] = 1; nSub++;
+      }
    }
-   if (n === 0) { if (log) log("Saturation guard: no pixel >= " + lev); return null; }
+   var trans = null, nTrans = 0, nTP = 0, nStarP = 0, patches = [];
+   if (nSub > 0) {
+      // Saturated patches of the sub (not saturated in the stack): star or transient
+      var sky = STR_skyGrid(stack, valid, W, H), q = new Int32Array(nSub), qh, qt = 0, k;
+      var x, y, dx, dy, nx, ny, nb, nBright, idx, x0, x1, y0, y1, sx, sy, ext, tv;
+      var bright = function(id) {
+         var bx = Math.floor((id % W) / sky.bs), by = Math.floor(Math.floor(id / W) / sky.bs), sk;
+         if (bx >= sky.BW) bx = sky.BW - 1;
+         if (by >= sky.BH) by = sky.BH - 1;
+         sk = sky.g[by * sky.BW + bx];
+         return stack[id] - sk >= STR_SAT_STARQ * (lev - sk);
+      };
+      for (i = 0; i < N; i++) {
+         if (st[i] !== 1) continue;
+         qh = qt; q[qt++] = i; st[i] = 2;
+         for (k = qh; k < qt; k++) {
+            idx = q[k]; x = idx % W; y = (idx - x) / W;
+            for (dy = -1; dy <= 1; dy++) {
+               ny = y + dy; if (ny < 0 || ny >= H) continue;
+               for (dx = -1; dx <= 1; dx++) {
+                  nx = x + dx; if (nx < 0 || nx >= W) continue;
+                  nb = ny * W + nx;
+                  if (st[nb] === 1) { st[nb] = 2; q[qt++] = nb; }
+               }
+            }
+         }
+         nBright = 0;
+         for (k = qh; k < qt; k++) if (bright(q[k])) nBright++;
+         if (nBright >= STR_SAT_STARFRAC * (qt - qh)) {
+            for (k = qh; k < qt; k++) m[q[k]] = 1;
+            n += qt - qh; nStarP++;
+         } else {
+            if (trans === null) trans = new Uint8Array(N);
+            x0 = W; x1 = -1; y0 = H; y1 = -1; sx = 0; sy = 0;
+            for (k = qh; k < qt; k++) {
+               idx = q[k]; x = idx % W; y = (idx - x) / W; sx += x; sy += y;
+               if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+            ext = Math.sqrt((x1 - x0 + 1) * (x1 - x0 + 1) + (y1 - y0 + 1) * (y1 - y0 + 1));
+            tv = (ext >= STR_SAT_MINLEN) ? 2 : 1;
+            for (k = qh; k < qt; k++) trans[q[k]] = tv;
+            if (tv === 2) patches.push({ len: ext, wid: (qt - qh) / ext, cx: sx / (qt - qh), cy: sy / (qt - qh), n: qt - qh });
+            nTrans += qt - qh; nTP++;
+         }
+      }
+      st = null; q = null;
+   }
+   if (log && sepT && nSub > 0) {
+      log("Saturation guard: " + nSub + " px saturated in the sub only: " + nStarP + " patch(es) on stars (protected), "
+         + nTP + " on the sky (" + nTrans + " px: saturated trail, flare or cosmic ray, replaced by the matched stack)");
+      for (k = 0; k < patches.length; k++) {
+         log("  saturated trail patch " + (k + 1) + ": " + patches[k].n + " px, length " + Math.round(patches[k].len)
+            + " px, centre (" + Math.round(patches[k].cx) + "," + Math.round(patches[k].cy) + ")");
+      }
+   }
+   if (n === 0) {
+      if (log) log("Saturation guard: no protected pixel >= " + lev);
+      return { sp: null, trans: trans, nTrans: nTrans, nTransPatch: nTP, patches: patches };
+   }
    m = STR_maxFilter(m, W, H, g + f);
    if (f > 0) m = STR_boxBlur(m, W, H, f);
    var cnt = 0;
    for (i = 0; i < N; i++) if (m[i] > 0) cnt++;
    if (log) log("Saturation guard: " + n + " px >= " + lev + ", protected " + cnt
       + " px (grow " + g + ")");
-   return m;
+   return { sp: m, trans: trans, nTrans: nTrans, nTransPatch: nTP, patches: patches };
+}
+
+// ---------------------------------------------------------------------------
+// 3.1: allowed region of the saturated trail patches (trans = 2): the 8-connected
+// component(s) of w > 0 that contain them (core + significant wings), set to 1 in `region`
+// (created if null).  Returns region.
+// ---------------------------------------------------------------------------
+function STR_satTrailRegion(trans, w, W, H, region) {
+   var N = W * H, i, nw = 0, k, qt = 0, idx, x, y, dx, dy, nx, ny, nb;
+   for (i = 0; i < N; i++) if (w[i] > 0 || trans[i] === 2) nw++;
+   var q = new Int32Array(nw), seen = new Uint8Array(N);
+   if (region === null) region = new Float32Array(N);
+   for (i = 0; i < N; i++) if (trans[i] === 2) { seen[i] = 1; q[qt++] = i; }
+   for (k = 0; k < qt; k++) {
+      idx = q[k]; region[idx] = 1; x = idx % W; y = (idx - x) / W;
+      for (dy = -1; dy <= 1; dy++) {
+         ny = y + dy; if (ny < 0 || ny >= H) continue;
+         for (dx = -1; dx <= 1; dx++) {
+            nx = x + dx; if (nx < 0 || nx >= W) continue;
+            nb = ny * W + nx;
+            if (!seen[nb] && w[nb] > 0) { seen[nb] = 1; q[qt++] = nb; }
+         }
+      }
+   }
+   return region;
 }
 
 // ===========================================================================
@@ -1488,16 +1612,20 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
    var rw = STR_residualWeight(sub, as.diff, vm.mask, W, H, P, log, dump);
    var w = rw.weight, diff = as.diff;
 
-   // Saturation guard (v2.3): saturated pixels carry no information (a trail
+   // Saturation guard (v2.3): saturated stars carry no information (a trail
    // cannot add to a clipped pixel) and their residual is meaningless, so the
-   // weight is forced to 0 there.  Only the weight changes.
+   // weight is forced to 0 there.  3.1: a saturated patch on the sky of the
+   // stack (saturated trail) gets weight 1 instead: replaced by the matched stack.
+   var sp = null, satTrans = null, nSatTrans = 0, satPatches = [];
    if (P.satGuard !== false) {
-      var sp = STR_saturationProtect(sub, stack, vm.mask, W, H, P, log);
-      if (sp !== null) {
-         if (dump) dump("saturation_protect", sp);
+      var sg = STR_saturationProtect(sub, stack, vm.mask, W, H, P, log);
+      sp = sg.sp; satTrans = sg.trans; nSatTrans = sg.nTrans; satPatches = sg.patches;
+      if (sp !== null || satTrans !== null) {
+         if (dump && sp !== null) dump("saturation_protect", sp);
          rw.nAny = 0; rw.nFull = 0;
          for (var j = 0; j < N; j++) {
-            if (sp[j] > 0) w[j] *= 1 - sp[j];
+            if (sp !== null && sp[j] > 0) w[j] *= 1 - sp[j];
+            if (satTrans !== null && satTrans[j]) w[j] = 1;
             if (w[j] > 1e-4) { rw.nAny++; if (w[j] >= 0.999) rw.nFull++; }
             else w[j] = 0;
          }
@@ -1511,10 +1639,19 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
       var refit = (P.refitOffset === true) ? function(ex) {
          return STR_adaptiveSubtract(sub, stack, vm.mask, W, H, P, log, ex).diff;
       } : null;
-      det = STR_detectTrails(sub, stack, diff, vm.mask, w, (typeof sp !== "undefined") ? sp : null,
+      det = STR_detectTrails(sub, stack, diff, vm.mask, w, sp,
                              W, H, P, as.sigma, log, dump, refit);
       if (det.diff) diff = det.diff;
       lineT = det.lineT;
+      if (satPatches.length > 0) {
+         // 3.1: saturated trail patches are trails by themselves (allowed region + listed as blobs)
+         det.region = STR_satTrailRegion(satTrans, w, W, H, det.region);
+         for (i = 0; i < satPatches.length; i++) {
+            var spt = satPatches[i];
+            det.blobs.push({ len: spt.len, wid: spt.wid, cx: spt.cx, cy: spt.cy, saturated: true });
+         }
+         det.hasTrail = true;
+      }
       if (P.restrictToTrails !== false) {
          var reg = det.region;
          for (i = 0; i < N; i++) if (!(reg !== null && reg[i] > 0)) w[i] = 0;
@@ -1528,7 +1665,11 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
    }
 
    var removed = (P.wantRemoved || dump) ? new Float32Array(N) : null;
-   var rv, c, flux = 0;
+   var rv, c, flux = 0, nSatFix = 0;
+   if (satTrans !== null) {
+      for (i = 0; i < N; i++) if (satTrans[i] && w[i] >= 0.999) nSatFix++;
+      if (log) log("Saturated trail px replaced: " + nSatFix + " of " + nSatTrans);
+   }
    for (i = 0; i < N; i++) {
       if (w[i] === 0 && (lineT === null || lineT[i] === 0)) continue;
       rv = w[i] * diff[i];
@@ -1548,7 +1689,7 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
       diff: diff, weight: w, removed: removed,
       gainGrid: as.gainGrid, offsetGrid: as.offsetGrid,
       BW: as.BW, BH: as.BH, blockSize: as.blockSize,
-      nAny: rw.nAny, nFull: rw.nFull, removedFlux: flux,
+      nAny: rw.nAny, nFull: rw.nFull, removedFlux: flux, nSatFixed: nSatFix,
       trail: det ? { hasTrail: det.hasTrail, lines: det.lines, blobs: det.blobs } : null
    };
 }
@@ -1557,6 +1698,158 @@ function STR_processChannel(sub, stack, W, H, P, log, dump) {
 return STR_processChannel;
 }
 var STR_processChannel = STRW_core();
+
+// ============================================================================
+// ==== DRIZZLE BEGIN
+// Pure ES5, no PJSR objects.  Testable in Node.
+// Drizzle integration does not read the registered frames: each frame's .xdrz
+// names the frame it resamples (<SourceImage>: the calibrated, or debanded,
+// frame before registration) and the alignment matrix from the registered
+// geometry to that frame.  With drizzle on, the trail removed from a registered
+// frame is mapped back through that matrix (Lanczos-3) and subtracted from a
+// copy of the source frame; the frame's .xdrz copy is made to name that copy.
+// ============================================================================
+
+function STRW_xmlUnescape(s) {
+   return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function STRW_xmlEscape(s) {
+   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// Parses the parts of a .xdrz file used here.  Returns
+// { source, matrix (9 numbers, registered -> source), unsupported: "" or why }.
+function STRW_parseDrizzle(text) {
+   var d = { source: "", matrix: null, unsupported: "" }, m, v, i;
+   m = /<SourceImage>([^<]*)<\/SourceImage>/.exec(text);
+   if (m) d.source = STRW_xmlUnescape(m[1].replace(/^\s+|\s+$/g, ""));
+   m = /<AlignmentMatrix>([^<]*)<\/AlignmentMatrix>/.exec(text);
+   if (m) {
+      v = m[1].split(",");
+      if (v.length === 9) {
+         d.matrix = [];
+         for (i = 0; i < 9; i++) d.matrix.push(parseFloat(v[i]));
+         for (i = 0; i < 9; i++) if (!isFinite(d.matrix[i])) d.matrix = null;
+      }
+   }
+   // distortion correction (splines) or a CFA source: the matrix alone does not give the mapping
+   m = /<([A-Za-z]*(Spline|Distortion|CFA)[A-Za-z]*)[\s>\/]/i.exec(text);
+   if (m) d.unsupported = "the drizzle data contain " + m[1] + " (distortion correction or a CFA source are not supported)";
+   else if (!d.source) d.unsupported = "no SourceImage in the drizzle data";
+   else if (!d.matrix) d.unsupported = "no valid AlignmentMatrix in the drizzle data";
+   return d;
+}
+
+// Replaces the source frame named in a .xdrz text.
+function STRW_setDrizzleSource(text, path) {
+   return text.replace(/<SourceImage>[^<]*<\/SourceImage>/, "<SourceImage>" + STRW_xmlEscape(path) + "</SourceImage>");
+}
+
+function STRW_inv3(m) {
+   var a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], k = m[8];
+   var A = e * k - f * h, B = f * g - d * k, C = d * h - e * g, det = a * A + b * B + c * C;
+   if (!(Math.abs(det) > 1e-300)) return null;
+   return [A / det, (c * h - b * k) / det, (b * f - c * e) / det,
+           B / det, (a * k - c * g) / det, (c * d - a * f) / det,
+           C / det, (b * g - a * h) / det, (a * e - b * d) / det];
+}
+
+// Lanczos-3 kernel table: 1024 samples per pixel over [0, 3], linear interpolation between them
+var STRW_LZ_RES = 1024, STRW_LZ = null;
+function STRW_lanczosTable() {
+   if (STRW_LZ) return STRW_LZ;
+   var n = 3 * STRW_LZ_RES + 2, t = new Float64Array(n), i, x, p;
+   for (i = 0; i < n; i++) {
+      x = i / STRW_LZ_RES;
+      if (x === 0) t[i] = 1;
+      else if (x >= 3) t[i] = 0;
+      else { p = Math.PI * x; t[i] = 3 * Math.sin(p) * Math.sin(p / 3) / (p * p); }
+   }
+   STRW_LZ = t;
+   return t;
+}
+function STRW_lz(t, x) {
+   x = Math.abs(x) * STRW_LZ_RES;
+   var i = Math.floor(x);
+   if (i >= 3 * STRW_LZ_RES) return 0;
+   var f = x - i;
+   return t[i] + f * (t[i + 1] - t[i]);
+}
+
+// Subtracts from `src` (Ws x Hs, Float32Array, modified in place) the trail `T`
+// removed from the registered frame (Wr x Hr: registered original - cleaned;
+// zero outside the trail), mapped through `M` (registered -> source pixel
+// indices, as in the .xdrz: no half-pixel shift; checked against star
+// positions on real frames, meridian-flipped and not).  Source pixels whose registered position is not within 3 px of
+// a removed pixel are not touched.  Values are kept in [0, 1].
+// Returns { n: pixels modified, sum: total subtracted }.
+function STRW_mapTrailToSource(T, Wr, Hr, M, src, Ws, Hs) {
+   var Mi = STRW_inv3(M);
+   if (!Mi) throw new Error("singular alignment matrix");
+   var R = 3, x, y, i, j, k;
+   // registered pixels within R of a removed pixel (separable dilation), and their bounding box
+   var near = new Uint8Array(Wr * Hr), row = new Uint8Array(Wr * Hr);
+   var x0 = Wr, y0 = Hr, x1 = -1, y1 = -1;
+   for (y = 0; y < Hr; y++) {
+      var last = -1000000, o = y * Wr;
+      for (x = 0; x < Wr; x++) { if (T[o + x] !== 0) last = x; if (x - last <= R) row[o + x] = 1; }
+      last = 1000000;
+      for (x = Wr - 1; x >= 0; x--) { if (T[o + x] !== 0) last = x; if (last - x <= R) row[o + x] = 1; }
+   }
+   for (x = 0; x < Wr; x++) {
+      var lastY = -1000000;
+      for (y = 0; y < Hr; y++) { if (row[y * Wr + x]) lastY = y; if (y - lastY <= R) near[y * Wr + x] = 1; }
+      lastY = 1000000;
+      for (y = Hr - 1; y >= 0; y--) { if (row[y * Wr + x]) lastY = y; if (lastY - y <= R) near[y * Wr + x] = 1; }
+   }
+   row = null;
+   for (y = 0; y < Hr; y++) for (x = 0; x < Wr; x++) if (near[y * Wr + x]) {
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+   }
+   if (x1 < 0) return { n: 0, sum: 0 };
+   // source bounding box: the registered box's corners mapped through M (a homography keeps lines straight)
+   var sx0 = Ws, sy0 = Hs, sx1 = -1, sy1 = -1, cs = [[x0 - 1, y0 - 1], [x1 + 1, y0 - 1], [x0 - 1, y1 + 1], [x1 + 1, y1 + 1]];
+   for (k = 0; k < 4; k++) {
+      var cx = cs[k][0], cy = cs[k][1], z = M[6] * cx + M[7] * cy + M[8];
+      var u = (M[0] * cx + M[1] * cy + M[2]) / z, v = (M[3] * cx + M[4] * cy + M[5]) / z;
+      sx0 = Math.min(sx0, Math.floor(u)); sx1 = Math.max(sx1, Math.ceil(u));
+      sy0 = Math.min(sy0, Math.floor(v)); sy1 = Math.max(sy1, Math.ceil(v));
+   }
+   sx0 = Math.max(0, sx0 - 2); sy0 = Math.max(0, sy0 - 2); sx1 = Math.min(Ws - 1, sx1 + 2); sy1 = Math.min(Hs - 1, sy1 + 2);
+   var t = STRW_lanczosTable(), wx = new Float64Array(6), wy = new Float64Array(6), n = 0, sum = 0;
+   for (y = sy0; y <= sy1; y++) {
+      for (x = sx0; x <= sx1; x++) {
+         // registered position of source pixel (x, y)
+         var px = x, py = y, zz = Mi[6] * px + Mi[7] * py + Mi[8];
+         var rx = (Mi[0] * px + Mi[1] * py + Mi[2]) / zz, ry = (Mi[3] * px + Mi[4] * py + Mi[5]) / zz;
+         var ix = Math.round(rx), iy = Math.round(ry);
+         if (ix < 0 || iy < 0 || ix >= Wr || iy >= Hr || !near[iy * Wr + ix]) continue;
+         var bx = Math.floor(rx) - 2, by = Math.floor(ry) - 2, s = 0, ws = 0, a, b;
+         for (a = 0; a < 6; a++) { wx[a] = STRW_lz(t, rx - (bx + a)); wy[a] = STRW_lz(t, ry - (by + a)); }
+         for (b = 0; b < 6; b++) {
+            var yy = by + b;
+            if (yy < 0 || yy >= Hr || wy[b] === 0) continue;
+            var ro = yy * Wr;
+            for (a = 0; a < 6; a++) {
+               var xx = bx + a;
+               if (xx < 0 || xx >= Wr) continue;
+               var w = wx[a] * wy[b];
+               s += w * T[ro + xx]; ws += w;
+            }
+         }
+         if (ws === 0) continue;
+         s /= ws;
+         if (s === 0) continue;
+         i = y * Ws + x;
+         var nv = src[i] - s;
+         src[i] = nv < 0 ? 0 : (nv > 1 ? 1 : nv);
+         n++; sum += s;
+      }
+   }
+   return { n: n, sum: sum };
+}
+// ==== DRIZZLE END
+
 // ============================================================================
 
 
@@ -1570,10 +1863,10 @@ var STR_processChannel = STRW_core();
 // Settings written by the standalone Desat dialog
 var STRW_SETTINGS = "BlackRig/SatelliteTrailRemover/v2/";   // old script name, kept: saved settings and caches carry over
 
-// Processing defaults of Desat 3.0 (its STR_defaults)
+// Processing defaults of Desat 3.1 (its STR_defaults)
 var STRW_defaults = {
    blockSize: 64, halfWin: 4, tau: 0.1, clipSigma: 3.0, clipIter: 3, scaledPrior: true,
-   satGuard: true, satLevel: 0.95, satGrow: 8,
+   satGuard: true, satLevel: 0.95, satGrow: 8, satTrails: true,
    smoothRadius: 2, sigmaLow: 4.0, sigmaHigh: 8.0, structTol: 0.5, brightTol: 0.05,
    growRadius: 3, featherRadius: 2,
    detectEnable: true, detectZ: 15, blobMinLen: 300, blobMinAspect: 10,
@@ -1586,7 +1879,7 @@ var STRW_numKeys = [
    "detectZ", "blobMinLen", "blobMinAspect", "alongWin",
    "satLevel", "satGrow", "wingMax"
 ];
-var STRW_boolKeys = ["scaledPrior", "satGuard", "detectEnable", "lineRemoval", "restrictToTrails", "wideTrails"];
+var STRW_boolKeys = ["scaledPrior", "satGuard", "detectEnable", "lineRemoval", "restrictToTrails", "wideTrails", "satTrails"];
 
 var STRW_NAME = "Satellite trail removal";
 var STRW_DIR  = "detrailed";
@@ -1659,7 +1952,8 @@ function STRW_trailSummary(tr) {
    }
    for (i = 0; i < tr.blobs.length; i++) {
       B = tr.blobs[i];
-      s.push("blob " + Math.round(B.len) + "x" + B.wid.toFixed(0) + " at (" + Math.round(B.cx) + "," + Math.round(B.cy) + ")");
+      s.push("blob " + Math.round(B.len) + "x" + B.wid.toFixed(0) + " at (" + Math.round(B.cx) + "," + Math.round(B.cy) + ")"
+         + (B.saturated ? " saturated" : ""));
    }
    return s.join("; ");
 }
@@ -1792,7 +2086,8 @@ function STRW_threadSource() {
 // Number of frames cleaned at the same time (1: no threads)
 // Memory of one frame in progress: about 30 bytes per pixel and channel (frame,
 // reference match, weights, detection maps), measured in Node.js on the 2.9 core;
-// the same with the 3.0 core (wide trails on: 29.2 instead of 29.0 bytes per pixel).
+// the same with the 3.0 core (wide trails on: 29.2 instead of 29.0 bytes per pixel) and the
+// 3.1 core (29.3 with a saturated trail in the frame, 29.0 without).
 var STRW_BYTES_PER_SAMPLE = 32;
 var STRW_MEMORY_FRACTION = 0.8;   // share of the available physical memory the frames in progress may use
 
@@ -1835,7 +2130,7 @@ function STRW_writeHistory(win, P, st) {
    var full = "Desat v" + STR_VERSION + " (WBPP builder " + STRW_VERSION + ")"
       + " block=" + P.blockSize + " win=" + P.halfWin
       + " tau=" + P.tau + (P.scaledPrior ? "s" : "L") + " clip=" + P.clipSigma + "x" + P.clipIter
-      + (P.satGuard ? " sat=" + P.satLevel + "/" + P.satGrow : " sat=off")
+      + (P.satGuard ? " sat=" + P.satLevel + "/" + P.satGrow + (P.satTrails ? "/trails" : "") : " sat=off")
       + " smooth=" + P.smoothRadius + " ramp=" + P.sigmaLow + "-" + P.sigmaHigh
       + " struct=" + P.structTol + " bright=" + P.brightTol + " grow=" + P.growRadius + " feather=" + P.featherRadius
       + " detect=z" + P.detectZ + "/blob" + P.blobMinLen + "x" + P.blobMinAspect
@@ -2049,19 +2344,18 @@ function STRW_reference(engine, group, frames, outDir, log, rej) {
 // WBPP's integration of lights takes the drizzle data file of each frame from the
 // frame's current path (<name>.xdrz next to it), and fails when it is missing while
 // the registered frames have one.  A cleaned copy therefore gets a copy of the
-// registered frame's .xdrz.  Drizzle integration itself is not cleaned: it reads
-// the calibrated frames.  The copy is not tracked by date: ImageIntegration
+// registered frame's .xdrz.  The copy is not tracked by date: ImageIntegration
 // rewrites it (rejection data) on every run.
 // After integrating the lights, WBPP checks the date of each frame's drizzle file
 // (activeFrame.drizzleFile, set by registration to the registered .xdrz) and marks
 // the frames whose file did not change as "excluded from the integration (drizzle
-// data not updated)", drizzle on or off (BPP-processing.js).  With drizzle off,
-// STRW_useDrizzleCopy points the frame at the copy, the file ImageIntegration
-// updates.  With drizzle on it is left alone: the cleaned frames are then left out
-// of the drizzle master, whose pixels would come from the calibrated, trailed frame.
-function STRW_useDrizzleCopy(f, group, outPath) {
+// data not updated)", drizzle on or off (BPP-processing.js).  STRW_useDrizzleCopy
+// points the frame at the copy, the file ImageIntegration updates, unless drizzle
+// is on and the frame drizzle reads could not be cleaned (STRW_drizzleSource): the
+// frame is then left out of the drizzle master rather than drizzled with its trail.
+function STRW_useDrizzleCopy(f, drizzleOK, outPath) {
    if (typeof f.addDrizzleFile !== "function") return;
-   if (typeof group.isDrizzleEnabled === "function" && group.isDrizzleEnabled()) return;
+   if (!drizzleOK) return;
    var copy = File.changeExtension(outPath, ".xdrz");
    if (File.exists(copy)) f.addDrizzleFile(copy);
 }
@@ -2073,6 +2367,98 @@ function STRW_copyDrizzleFile(regPath, outPath) {
 
 function STRW_hasDrizzleCopy(regPath, outPath) {
    return !File.exists(File.changeExtension(regPath, ".xdrz")) || File.exists(File.changeExtension(outPath, ".xdrz"));
+}
+
+// Cleaned copy of the frame drizzle reads: <output>/detrailed/<group>/drizzle/<its name>
+function STRW_drzPath(outDir, srcPath) {
+   return outDir + "/drizzle/" + File.extractName(srcPath) + File.extractExtension(srcPath);
+}
+
+// A frame that no longer has a trail must not leave a cleaned drizzle frame behind
+function STRW_removeDrizzleSource(regPath, outDir) {
+   try {
+      var x = File.changeExtension(regPath, ".xdrz");
+      if (!File.exists(x)) return;
+      var d = STRW_parseDrizzle(File.readTextFile(x)), p;
+      if (d.source) {
+         p = STRW_drzPath(outDir, d.source);
+         if (p !== d.source && File.exists(p)) File.remove(p);
+      }
+   } catch (e) {}
+}
+
+// True when the cleaned drizzle frame of entry e is in place: written by this
+// cache key, unchanged, and named by the cleaned frame's .xdrz copy.
+function STRW_drzValid(C, key, e) {
+   if (!e || !e.out || !e.drz || !File.exists(e.drz) || !C.isFileUnmodified(key, e.drz)) return false;
+   var copy = File.changeExtension(e.out, ".xdrz");
+   if (!File.exists(copy)) return false;
+   try { return STRW_parseDrizzle(File.readTextFile(copy)).source === e.drz; }
+   catch (x) { return false; }
+}
+
+// Removes the trail of a cleaned registered frame from the frame drizzle reads.
+// regPath: the registered frame (with its trail); outPath: its cleaned copy (whose
+// .xdrz copy is pointed at the result).  The trail is the difference of the two,
+// mapped back with the registered frame's alignment matrix (STRW_mapTrailToSource).
+// Throws with the reason when it cannot be done; the frame then stays out of the
+// drizzle master.  Returns { path, n }.
+function STRW_drizzleSource(engine, regPath, outPath, outDir, log) {
+   var regX = File.changeExtension(regPath, ".xdrz"), copy = File.changeExtension(outPath, ".xdrz");
+   if (!File.exists(regX)) throw new Error("no drizzle data next to the registered frame");
+   var d = STRW_parseDrizzle(File.readTextFile(regX));   // the registered frame's own file, never modified
+   if (d.unsupported) throw new Error(d.unsupported);
+   if (!File.exists(d.source)) throw new Error("the frame named by the drizzle data was not found: " + d.source);
+   var dst = STRW_drzPath(outDir, d.source);
+   if (dst === d.source) throw new Error("the cleaned drizzle frame would overwrite its source");
+   var wReg = null, wCl = null, wSrc = null, n = 0, c, i;
+   function closeWin(w) { if (w && !w.isNull) w.forceClose(); }
+   try {
+      wReg = engine.imageProcessor.readImage(regPath);
+      wCl = engine.imageProcessor.readImage(outPath);
+      wSrc = engine.imageProcessor.readImage(d.source);
+      var R = wReg.mainView.image, K = wCl.mainView.image, sv = wSrc.mainView, S = sv.image;
+      if (K.width !== R.width || K.height !== R.height || K.numberOfChannels !== R.numberOfChannels)
+         throw new Error("the cleaned copy and the registered frame differ in size");
+      if (S.numberOfChannels !== R.numberOfChannels)
+         throw new Error("the frame drizzle reads has " + S.numberOfChannels + " channel(s), the registered frame "
+            + R.numberOfChannels);
+      sv.beginProcess(STRW_noSwapFile());
+      try {
+         for (c = 0; c < R.numberOfChannels; c++) {
+            var T = STRW_readChannel(R, c), b = STRW_readChannel(K, c);
+            for (i = 0; i < T.length; i++) T[i] -= b[i];
+            b = null;
+            var s = STRW_readChannel(S, c);
+            n += STRW_mapTrailToSource(T, R.width, R.height, d.matrix, s, S.width, S.height).n;
+            T = null;
+            STRW_writeChannel(S, s, c);
+            s = null;
+            STRW_processEvents();
+         }
+      } finally {
+         sv.endProcess();
+      }
+      var full = "Desat v" + STR_VERSION + " (WBPP builder " + STRW_VERSION + "): trail of "
+         + File.extractName(regPath) + File.extractExtension(regPath) + " removed for drizzle, " + n + " px";
+      var kw = wSrc.keywords;
+      while (full.length > 0) { kw.push(new FITSKeyword("HISTORY", "", full.substring(0, 70))); full = full.substring(70); }
+      wSrc.keywords = kw;
+      STRW_dir(outDir + "/drizzle");
+      engine.imageProcessor.writeImage(dst, [wSrc], ["drizzle"]);
+   } finally {
+      closeWin(wReg); closeWin(wCl); closeWin(wSrc);
+   }
+   // the cleaned frame's .xdrz copy now names the cleaned drizzle frame; read back to check
+   if (!File.exists(copy)) STRW_copyDrizzleFile(regPath, outPath);
+   File.writeTextFile(copy, STRW_setDrizzleSource(File.readTextFile(copy), dst));
+   var back = STRW_parseDrizzle(File.readTextFile(copy)).source;
+   if (back !== dst) {
+      STRW_copyDrizzleFile(regPath, outPath);
+      throw new Error("the drizzle data could not be pointed at the cleaned frame (read back: " + back + ")");
+   }
+   log("Drizzle: trail removed from the frame drizzle reads (" + n + " px): <raw>" + dst + "</raw>");
+   return { path: dst, n: n };
 }
 
 function STRW_csvRow(name, e, action) {
@@ -2105,6 +2491,7 @@ function STRW_runGroup(engine, group, op, requestInterruption) {
    if (lp.forced.length > 0) log("  forced on in a WBPP pipeline: " + lp.forced.join(", "));
 
    var C = engine.executionCache;
+   var drizzle = typeof group.isDrizzleEnabled === "function" && group.isDrizzleEnabled();
    var rej = STRW_refRejection(engine, group);
    log("Reference rejection: " + rej.text);
    var key = C.keyFor("BlackRig SatelliteTrailRemover " + STR_VERSION + " builder " + STRW_CACHE_VERSION + " " + STRW_paramString(P)
@@ -2154,6 +2541,7 @@ function STRW_runGroup(engine, group, op, requestInterruption) {
          // a copy left by other settings must not be mistaken for a result
          if (File.exists(outPath)) File.remove(outPath);
          if (File.exists(File.changeExtension(outPath, ".xdrz"))) File.remove(File.changeExtension(outPath, ".xdrz"));
+         STRW_removeDrizzleSource(inp, outDir);
          nClean++;
          log("No trail: <raw>" + frameName(fr) + "</raw>, the registered frame is used unchanged.");
       }
@@ -2328,8 +2716,40 @@ function STRW_runGroup(engine, group, op, requestInterruption) {
             + (nThreads > 1 ? " (" + nThreads + " threads)" : ""));
    }
 
+   // Drizzle: remove the trails from the frames drizzle reads (cleaned now, or
+   // cached without a valid cleaned drizzle frame).  On the main thread, after the
+   // registered frames: it reads three frames at a time.
+   var nDrzNew = 0, nDrzErr = 0;
+   if (drizzle && !aborted) {
+      for (i = 0; i < frames.length; i++) {
+         inp = frames[i].current;
+         e = state[inp];
+         if (!e || !e.out || STRW_drzValid(C, key, e)) continue;
+         name = File.extractName(inp) + File.extractExtension(inp);
+         log("");
+         console.noteln("=== " + STRW_NAME + ", drizzle: <raw>" + name + "</raw>");
+         try {
+            var dr = STRW_drizzleSource(engine, inp, e.out, outDir, log);
+            e.drz = dr.path;
+            e.drzErr = "";
+            C.cacheFileLMD(key, dr.path);
+            nDrzNew++;
+         } catch (x) {
+            e.drz = "";
+            e.drzErr = x.message || String(x);
+            nDrzErr++;
+            console.warningln("** Warning: " + STRW_NAME + ", drizzle: " + e.drzErr + ". <raw>" + name
+               + "</raw> is left out of the drizzle master (it is in the master light).");
+            engine.processLogger.addWarning(STRW_NAME + ", drizzle: " + name + " left out of the drizzle master: " + e.drzErr);
+         }
+         C.setCache(key, state);
+         STRW_processEvents();
+         if (console.abortRequested) { aborted = true; break; }
+      }
+   }
+
    // Point WBPP at the cleaned copies (processed now or cached) and write the report
-   var rows = ["file,trail,lines,blobs,zmax,modified_px,action,details"], nUsed = 0, nCached = 0, isNew;
+   var rows = ["file,trail,lines,blobs,zmax,modified_px,action,details"], nUsed = 0, nCached = 0, isNew, drzOK, nDrz = 0, nDrzOut = 0;
    for (i = 0; i < frames.length; i++) {
       f = frames[i];
       inp = f.current;
@@ -2340,22 +2760,28 @@ function STRW_runGroup(engine, group, op, requestInterruption) {
       if (!isNew) nCached++;
       if (e.out) {
          f.processingSucceeded(BPP.FrameProcessingStep.REGISTRATION, e.out);
-         STRW_useDrizzleCopy(f, group, e.out);
+         drzOK = !drizzle || STRW_drzValid(C, key, e);
+         STRW_useDrizzleCopy(f, drzOK, e.out);
+         if (drizzle) { if (drzOK) nDrz++; else nDrzOut++; }
          nUsed++;
       }
-      rows.push(STRW_csvRow(name, e, (isNew ? "" : "cached: ") + (e.out ? "cleaned" : "no trail")));
+      rows.push(STRW_csvRow(name, e, (isNew ? "" : "cached: ") + (e.out ? "cleaned" : "no trail")
+         + (drizzle && e.out ? (drzOK ? "; drizzle frame cleaned" : "; left out of drizzle: " + (e.drzErr || "not processed").replace(/"/g, "'")) : "")));
    }
    var rp = outDir + "/Desat_report.csv";
    try { File.writeTextFile(rp, rows.join("\n") + "\n"); log("Report: " + rp); }
    catch (x2) { console.warningln("** Warning: could not write " + rp + ": " + x2.message); }
 
    var msg = nUsed + " cleaned frame(s) used, " + nTrail + " cleaned now, " + nClean + " without trail"
-      + (nCached > 0 ? ", " + nCached + " cached" : "") + (nErr > 0 ? ", " + nErr + " error(s)" : "");
+      + (nCached > 0 ? ", " + nCached + " cached" : "") + (nErr > 0 ? ", " + nErr + " error(s)" : "")
+      + (drizzle ? "; drizzle: " + nDrz + " cleaned frame(s) for drizzle" + (nDrzNew > 0 ? " (" + nDrzNew + " now)" : "")
+         + (nDrzOut > 0 ? ", " + nDrzOut + " left out of the drizzle master" : "") : "");
    log("");
    console.noteln(STRW_NAME + ": " + msg);
    engine.processLogger.addSuccess(STRW_NAME, msg + ". Cleaned frames in " + outDir);
-   op.statusMessage = nUsed + " cleaned" + (nErr > 0 ? ", " + nErr + " error(s)" : "");
-   if (nErr > 0) op.hasWarnings = true;
+   op.statusMessage = nUsed + " cleaned" + (nErr > 0 ? ", " + nErr + " error(s)" : "")
+      + (nDrzOut > 0 ? ", " + nDrzOut + " not drizzled" : "");
+   if (nErr > 0 || nDrzErr > 0 || nDrzOut > 0) op.hasWarnings = true;
    console.noteln("<end><cbr><br>" + BPP.Format.SEPARATOR);
    console.noteln("* End satellite trail removal");
    console.noteln(BPP.Format.SEPARATOR);
@@ -2442,9 +2868,8 @@ function STRW_insert(engine) {
    Q.operations = [];
    for (i = 0; i < all.length; i++) Q.addOperation(all[i].operation, all[i].params);
    if (drizzle)
-      engine.pipelineBuilderWarning = STRW_NAME + ": drizzle is enabled. Drizzle integration is not cleaned "
-         + "(it reads the calibrated frames). Frames with a cleaned trail are left out of the drizzle master; "
-         + "WBPP lists them as excluded (drizzle data not updated).";
+      engine.pipelineBuilderWarning = STRW_NAME + ": drizzle is enabled. Trails are also removed from the frames "
+         + "drizzle integration reads (cleaned copies in detrailed/<group>/drizzle).";
 }
 
 function STRW_build(engine) {

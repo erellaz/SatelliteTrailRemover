@@ -5,7 +5,7 @@ WBPP runs its standard light pipeline with one extra step per light group, after
 local normalization and integration. That step removes satellite trails from the registered frames, so local
 normalization and the master light are computed from cleaned frames.
 
-Version 1.4 · core: Desat 3.0 · Author: Erellaz · License: MIT
+Version 1.6 · core: Desat 3.1 · Author: Erellaz · License: MIT
 
 Run inside PixInsight 1.9.6 with WBPP 3.2.0 (its source files are labelled 3.1.2): version 1.2 in WBPP's automation
 mode on 12 real 100-Mpx frames and from the WBPP dialog on 213 frames in four filters, and version 1.3 from the WBPP
@@ -14,6 +14,14 @@ Node.js with mocks.
 
 Version 1.4 carries the Desat 3.0 core (wide trails). It passes the Node.js tests below, and its core
 was run on 212 real frames in a Node.js harness (see `README_Desat.md`), but 1.4 has not yet run inside PixInsight.
+
+Version 1.5 adds drizzle support: with drizzle on, the trails are also removed from the frames drizzle integration
+reads (see [Drizzle](#drizzle)). Its new code was tested in Node.js, with mocks and on the frames of a real WBPP run.
+It has not yet run inside PixInsight.
+
+Version 1.6 carries the Desat 3.1 core: saturated trails are removed (option *Remove saturated trails* of the
+standalone script, on by default; see `README_Desat.md`). Its core was tested in a Node.js harness on real frames with
+saturated trails added, and the builder passes the Node.js tests below. It has not yet run inside PixInsight.
 
 ## What the step does
 
@@ -24,12 +32,14 @@ For each registered light group:
    data. Pixel rejection removes the trails, so this stack is trail-free. It is
    saved as `<output>/detrailed/<group>/STR_reference.xisf`.
 2. **Detection and removal.** Each registered frame is matched to the reference and searched for trails. This is the
-   method of Desat 3.0, unchanged:
+   method of Desat 3.1, unchanged:
    - adaptive match of the reference to the frame;
    - line and elongated-blob detection;
    - along-track removal, including double or parallel trails;
    - wide trails: each line widened until its faint wings drop to the noise (option *Follow faint trail wings* of
-     the standalone script, on by default).
+     the standalone script, on by default);
+   - saturated trails: a saturated patch on the sky of the reference is replaced by the matched reference, and one at
+     least 50 px long is a detection by itself (option *Remove saturated trails*, on by default).
 3. **Hand-over to WBPP.** A frame with a trail gets a cleaned copy with the same file name in
    `<output>/detrailed/<group>/`, and WBPP continues with that copy. A frame without a trail is not written, and WBPP keeps
    using its registered file.
@@ -70,8 +80,8 @@ Cleaning 37 frames, 5 at a time (one thread per frame; a frame's log appears whe
 ```
 
 The memory figure was measured in Node.js on the 2.9 core, and the 3.0 core needs the same peak (measured on a frame
-with two trails: 29.2 instead of 29.0 bytes per pixel on top of the frame and the reference). Inside PixInsight it has
-not been measured separately.
+with two trails: 29.2 instead of 29.0 bytes per pixel on top of the frame and the reference), and so does the 3.1 core
+(29.3 on a frame with a saturated trail). Inside PixInsight it has not been measured separately.
 
 Frame-parallel scaling of the 2.9 core was measured in Node.js (same V8 engine) on an i9-13900KS with 128 GB,
 on a real 11664×8750 frame. Every run gave the same modified pixels as the serial run.
@@ -119,11 +129,13 @@ The parameters come from the standalone script **Desat** (Script › BlackRig �
 Desat):
 
 1. Open the script and set the parameters.
-2. Close it with OK or Cancel. Both save the settings.
+2. Close it with OK, which saves the settings (with no image open it then stops with "No stack image selected").
+   Cancel does not save them.
 
-The WBPP step reads them each time it runs. Without saved settings it uses the 3.0 defaults. Settings saved by
+The WBPP step reads them each time it runs. Without saved settings it uses the 3.1 defaults. Settings saved by
 version 2.9 of the standalone script have no wide-trail entries, so the step uses the 3.0 default for those (*Follow
-faint trail wings* on, 120 px). The console logs which settings were used.
+faint trail wings* on, 120 px). Settings saved before 3.1 have no *Remove saturated trails* entry, so the step uses the
+3.1 default (on). The console logs which settings were used.
 
 Two options are always on in WBPP: trail detection, and *modify only detected trails*. Only frames with a
 detected trail are rewritten.
@@ -170,26 +182,69 @@ Results are kept in WBPP's execution cache, so **Purge cache** in WBPP clears th
 | A frame was registered again, or frames were added | The reference is integrated again. Only the new or changed frames are processed. |
 
 After an update to version 1.4, the first run processes all frames again: the results of the 3.0 core differ from
-those of 2.9, so the cache of earlier versions is not reused.
+those of 2.9, so the cache of earlier versions is not reused. The same happens after an update to 1.6 (core 3.1),
+although only frames with a saturated trail get a different result. The reference is reused.
 
 Frames processed in an earlier run are not reprocessed when frames are added to the group. The reference changes
 only slightly in that case.
 
 An interrupted run keeps the frames already processed and resumes from there.
 
+## Drizzle
+
+Drizzle integration does not read the registered frames. Each frame's `.xdrz` file, written by registration, names
+the frame drizzle resamples (the calibrated frame, before registration) and the alignment matrix from the registered
+frame to it. Cleaning the registered frame alone therefore does not reach the drizzle master.
+
+With drizzle enabled in WBPP, the step also cleans the frame drizzle reads, for each frame with a trail:
+
+1. The trail removed from the registered frame is the difference between the registered frame and its cleaned copy.
+2. It is mapped back through the frame's alignment matrix (Lanczos-3 interpolation) and subtracted from a copy of the
+   frame drizzle reads, written to `<output>/detrailed/<group>/drizzle/` (same file name). The calibrated frame is
+   not modified.
+3. The `.xdrz` copy of the cleaned frame is changed to name that copy (the step reads it back to check), and WBPP is
+   pointed at it. ImageIntegration updates it, and drizzle integration then resamples the cleaned frame.
+
+Frames without a trail are not touched: drizzle reads their calibrated frames as before. In `Desat_report.csv` the
+action of each cleaned frame says *drizzle frame cleaned*, and the console gives the number of drizzle frames cleaned.
+The results of the registered frames and their cache are the same as in version 1.4: switching drizzle on later
+cleans only the drizzle frames.
+
+**Accuracy.** Mapping the trail back adds one interpolation.
+- **Real frames:** 6 trailed frames of a real WBPP run, 11664×8750 pixels, two of them meridian-flipped, with trails
+  from 0.2 to 43 σ at their peak. The trail left along the track in the drizzle frame was 0.05 to 0.17 σ at its peak.
+  That is no more than in the cleaned registered frame (0.06 to 0.27 σ). The flux subtracted matched the flux removed
+  from the registered frame within 0.06 %.
+- **Synthetic frames** (trail peak 60 σ, meridian flip or small rotation): the residual on the trail is 0.04 σ rms for
+  a trail 2.5 px wide (Gaussian σ), 0.19 σ for 1.5 px and 0.4 σ for 1 px. Undersampled trails map back less well.
+
+**Not supported:** drizzle data with distortion correction (splines), and drizzle data whose source is a raw colour
+(CFA) frame. For those the matrix alone does not give the mapping. Such a frame is left out of the drizzle master, as
+in version 1.4 (it stays in the master light), and the console says why. The standalone script's batch and WBPP modes
+do not clean drizzle frames.
+
+**Cost:** one more copy of each trailed frame. Each one takes 3 to 10 s of mapping, measured in Node.js on 100-Mpx
+frames, plus reading three frames and writing one. This runs on the main thread, after the registered frames.
+
+**Not yet verified inside PixInsight:**
+- that ImageIntegration keeps the changed source path when it updates the `.xdrz` copy;
+- that DrizzleIntegration then reads the cleaned frame.
+
+After a first drizzle run, compare the drizzle master with the master light where frames had trails.
+
 ## Limitations
 
-- **Drizzle is not cleaned.** Drizzle integration reads the calibrated frames through the `.xdrz` files.
+- **Drizzle.** Frames with a trail are also cleaned for drizzle (see [Drizzle](#drizzle)), except with distortion
+  correction or a CFA source.
   - A cleaned copy gets a copy of its registered frame's `.xdrz`, because WBPP's integration expects one next to each
     file it integrates. Without it, the integration of the master light fails.
-  - After integrating the lights, WBPP checks that each frame's drizzle file was updated, even with drizzle off. With
-    drizzle off, the step points WBPP at the copy, which ImageIntegration updates (version 1.2 did not, and WBPP
-    reported the cleaned frames as *excluded from the integration (drizzle data not updated)* although they were in
-    the master).
-  - With drizzle on, WBPP keeps checking the registered frame's `.xdrz`, which ImageIntegration does not update. It
-    lists the cleaned frames as *excluded from the integration (drizzle data not updated)*: they are in the master
-    light and left out of the drizzle master only, whose pixels would come from the trailed calibrated frames.
-  - The Pipeline builder panel shows a warning when drizzle is enabled.
+  - After integrating the lights, WBPP checks that each frame's drizzle file was updated, even with drizzle off. The
+    step points WBPP at the copy, which ImageIntegration updates (version 1.2 did not, and WBPP reported the cleaned
+    frames as *excluded from the integration (drizzle data not updated)* although they were in the master).
+  - A frame that cannot be cleaned for drizzle keeps the registered frame's `.xdrz`. WBPP then lists it as *excluded
+    from the integration (drizzle data not updated)*: it is in the master light and left out of the drizzle master
+    only.
+  - The Pipeline builder panel shows a message when drizzle is enabled.
 - **Reference differences.** The reference has equal weights and no local normalization, unlike the WBPP master
   that the standalone WBPP mode uses. The step matches gain and offset locally, so it does not depend on either.
 - **Small groups.** A group needs at least 3 frames, or no reference can be built. With very few frames, rejection
@@ -197,7 +252,8 @@ An interrupted run keeps the frames already processed and resumes from there.
 - **Skipped groups.** Fast-integration groups and recombined RGB groups have no registration step and are not processed.
 - **Folders cleaned in place earlier.** If the output folder was cleaned in place by the standalone script's WBPP mode
   (`.sat` originals), run its **Restore originals** first, so that `registered/` holds WBPP's own files again.
-- **Disk use.** One reference per group (one frame's size) plus a copy of each trailed frame and its `.xdrz`.
+- **Disk use.** One reference per group (one frame's size) plus a copy of each trailed frame and its `.xdrz`, and
+  with drizzle on a cleaned copy of the frame drizzle reads.
 
 ## Verified in PixInsight
 
@@ -285,12 +341,31 @@ It checks:
   code), row-only access to the shared pixels, a failed thread redone on the main thread, and all threads failing;
 - every file given to integration has a `.xdrz` next to it, and a cached result whose `.xdrz` copy was deleted is
   redone;
-- WBPP's check of the drizzle files after integration (as in `BPP-processing.js`): with drizzle off, no frame is
-  reported as excluded; with drizzle on, the cleaned frames are.
+- WBPP's check of the drizzle files after integration (as in `BPP-processing.js`): no frame is reported as excluded,
+  drizzle off or on;
+- with drizzle on (`.xdrz` files as registration writes them; the mock's alignment is the identity):
+  - a cleaned drizzle frame per trailed frame, equal to the cleaned registered frame;
+  - untouched pixels unchanged and calibrated frames never modified;
+  - the `.xdrz` copies naming the cleaned drizzle frames, with `°C` in the paths;
+  - the report, and reuse from the cache;
+  - a frame with a CFA source in its drizzle data, left out of the drizzle master alone, with a warning.
+
+`tests/test_drizzle.js` (22 checks) tests the drizzle code on its own:
+- reading and rewriting the `.xdrz` text (XML escaping), refusal of unsupported drizzle data;
+- the matrix inverse and the Lanczos-3 table;
+- the mapping on synthetic frames registered with a meridian flip and with a small rotation plus perspective, with
+  the residuals and the flux balance quoted in [Drizzle](#drizzle).
+
+The pixel convention of the alignment matrix (registered pixel indices to source pixel indices, no half-pixel
+shift) was checked on real frames against star positions. On 165 stars of an unflipped frame and 281 of a
+meridian-flipped one, the median offset was below 0.01 px.
 
 The test does not exercise PixInsight's own ImageIntegration, file I/O, `Thread` or the WBPP GUI. Its threads run one
 after another, so it does not measure speed. The PixInsight runs described above cover that side, including runs from
-the WBPP dialog (version 1.3; version 1.4 has not yet run inside PixInsight).
+the WBPP dialog (version 1.3; versions 1.4 to 1.6 have not yet run inside PixInsight).
+
+The removal of saturated trails (core 3.1) is tested on its own by `tests/test_saturated_trail.js` (see
+`README_Desat.md` for the results on real frames).
 
 ## License
 

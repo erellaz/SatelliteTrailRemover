@@ -17,7 +17,7 @@ In WBPP (Pipeline tab › Pipeline builder) you select one builder: `Desat_WBPP.
 
 This folder is the complete release: every script and document of Desat, Deband and AdaptiveSubtraction.
 
-Desat 3.0 · Desat_WBPP 1.4 · Deband 2.1 · DebandDesat_WBPP 1.0 · Deband_WBPP 1.0 · TrailBlink 1.2 · AdaptiveSubtraction 1.2 · Author: Erellaz · License: MIT
+Desat 3.1 · Desat_WBPP 1.6 · Deband 2.1 · DebandDesat_WBPP 1.2 · Deband_WBPP 1.0 · TrailBlink 1.2 · AdaptiveSubtraction 1.2 · Author: Erellaz · License: MIT
 
 ## Names
 
@@ -59,10 +59,14 @@ installing the script, testing it on a few frames, and adding it to WBPP. Its la
 | `LICENSE.txt` | MIT license. |
 | `CONTRIBUTING.md`, `tests/`, `tools/` | For developers: how the code is organised, the PixInsight rules it must follow, and the tests to run before submitting a change. Not needed to use the scripts. |
 
-Use the versions together, as shipped: Desat_WBPP 1.4 or DebandDesat_WBPP 1.0 with Desat 3.0, and DebandDesat_WBPP 1.0
+Use the versions together, as shipped: Desat_WBPP 1.6 or DebandDesat_WBPP 1.2 with Desat 3.1, and DebandDesat_WBPP 1.2
 and Deband_WBPP 1.0 with Deband 2.1.
 
 ## Requirements
 
 Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows. DebandDesat_WBPP and Deband_WBPP have not yet run inside
-PixInsight: they were tested in Node.js against WBPP's own pipeline code, with mocks of the PixInsight classes.
+PixInsight: they were tested in Node.js against WBPP's own pipeline code, with mocks of the PixInsight classes. The
+drizzle support of Desat_WBPP 1.5 and DebandDesat_WBPP 1.1 (trails also removed from the frames drizzle reads) has
+not yet run inside PixInsight either: it was tested in Node.js, with mocks and on the frames of a real WBPP run. Nor has
+the removal of saturated trails of Desat 3.1 (in the WBPP builders from Desat_WBPP 1.6 and DebandDesat_WBPP 1.2): it was
+tested in Node.js, on real frames with saturated trails added.

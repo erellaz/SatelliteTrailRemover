@@ -8,10 +8,10 @@ use it, and a checking tool:
 
 | File | What it is |
 |---|---|
-| `Desat.js` (3.0) | The standalone script. You use it to test on a few frames and to set the parameters. |
-| `Desat_WBPP.js` (1.4) | The WBPP step. It cleans every registered light frame during a WBPP run, with the parameters saved by the standalone script. |
+| `Desat.js` (3.1) | The standalone script. You use it to test on a few frames and to set the parameters. |
+| `Desat_WBPP.js` (1.6) | The WBPP step. It cleans every registered light frame during a WBPP run, with the parameters saved by the standalone script. |
 | `Deband.js` (2.1) | The banding removal script (Script › BlackRig › Deband). You use it to test on a few frames and to set the parameters of the deband step (section 6). |
-| `DebandDesat_WBPP.js` (1.0) | Alternative WBPP step: removes CMOS banding before registration, then the same trail removal after it (section 6). |
+| `DebandDesat_WBPP.js` (1.2) | Alternative WBPP step: removes CMOS banding before registration, then the same trail removal after it (section 6). |
 | `Deband_WBPP.js` (1.0) | Alternative WBPP step: removes CMOS banding before registration, without trail removal (section 6). |
 | `TrailBlink.js` (1.2) | Optional checking tool (Script › BlackRig › TrailBlink): shows each frame before and after cleaning or debanding and records your verdicts. |
 
@@ -51,7 +51,8 @@ Start with a handful of frames that show trails, to see what the script does and
 
    **Follow faint trail wings** (default on) widens each trail's corridor until its faint glow drops to the noise, up
    to **Max wing width** (default 120 px). Leave it on; turn it off only to compare with version 2.9.
-8. Close the dialog with **OK** or **Cancel**. Both save your parameters, and the WBPP step will use them.
+8. Close the dialog with **OK**: that saves your parameters, and the WBPP step will use them. **Cancel** does not
+   save them.
 
 The test frames you opened were modified in memory only. Close them without saving.
 
@@ -127,7 +128,7 @@ frames, and the part that repeats from frame to frame does not average out in th
 Deband method, and keeps the same **Satellite trail removal** step after registration. `Deband_WBPP.js` adds the
 same **Deband** step without trail removal, for banding only.
 
-> **Not yet run inside PixInsight.** DebandDesat_WBPP 1.0 and Deband_WBPP 1.0 were tested outside PixInsight, against WBPP's own pipeline code
+> **Not yet run inside PixInsight.** DebandDesat_WBPP 1.2 and Deband_WBPP 1.0 were tested outside PixInsight, against WBPP's own pipeline code
 > with simulated PixInsight objects. Check the first run carefully (see below).
 
 **Set it up:**
@@ -169,10 +170,16 @@ to `false`: an update would replace the edited file. Changing a Deband parameter
 
 ## 7. Limitations
 
-- **Drizzle:** drizzle integration reads the calibrated frames, which are not cleaned.
-  - With drizzle on, frames with a cleaned trail are left out of the drizzle master. They are still in the normal
-    master, and WBPP lists them as *excluded (drizzle data not updated)*.
-  - WBPP's Pipeline builder panel shows a warning about this.
+- **Drizzle:** drizzle integration reads the frames before registration, not the registered ones.
+  - With drizzle on, the WBPP step also removes the trails from those frames: a copy of each frame with a trail,
+    in `detrailed/<group>/drizzle/`. Drizzle then uses the copy.
+  - Not supported: drizzle data with distortion correction, or from raw colour (CFA) frames. Such a frame is left
+    out of the drizzle master and the console says why. It is still in the normal master.
+  - New in Desat_WBPP 1.5 and DebandDesat_WBPP 1.1, and not yet run inside PixInsight: compare the first drizzle
+    master with the normal master where frames had trails.
+- **Saturated trails** (new in Desat 3.1, Desat_WBPP 1.6 and DebandDesat_WBPP 1.2, not yet run inside PixInsight): a trail
+  bright enough to saturate is removed. Its saturated pixels get the values of the matched reference, since the frame
+  holds no information there. Where it crosses a star that is saturated in the reference too, those few pixels stay.
 - **Frames per group:** a group needs at least 3 frames, and many more for a good reference.
 - **Fast integration groups** are not processed.
 - **Older WBPP output folders:** don't use the standalone script's *WBPP mode* (cleaning `registered/` in place, with
