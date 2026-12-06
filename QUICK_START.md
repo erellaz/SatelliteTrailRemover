@@ -8,10 +8,10 @@ use it, and a checking tool:
 
 | File | What it is |
 |---|---|
-| `Desat.js` (3.1) | The standalone script. You use it to test on a few frames and to set the parameters. |
-| `Desat_WBPP.js` (1.6) | The WBPP step. It cleans every registered light frame during a WBPP run, with the parameters saved by the standalone script. |
+| `Desat.js` (3.2) | The standalone script. You use it to test on a few frames and to set the parameters. |
+| `Desat_WBPP.js` (1.7) | The WBPP step. It cleans every registered light frame during a WBPP run, with the parameters saved by the standalone script. |
 | `Deband.js` (2.1) | The banding removal script (Script › BlackRig › Deband). You use it to test on a few frames and to set the parameters of the deband step (section 6). |
-| `DebandDesat_WBPP.js` (1.2) | Alternative WBPP step: removes CMOS banding before registration, then the same trail removal after it (section 6). |
+| `DebandDesat_WBPP.js` (1.3) | Alternative WBPP step: removes CMOS banding before registration, then the same trail removal after it (section 6). |
 | `Deband_WBPP.js` (1.0) | Alternative WBPP step: removes CMOS banding before registration, without trail removal (section 6). |
 | `TrailBlink.js` (1.2) | Optional checking tool (Script › BlackRig › TrailBlink): shows each frame before and after cleaning or debanding and records your verdicts. |
 
@@ -128,7 +128,7 @@ frames, and the part that repeats from frame to frame does not average out in th
 Deband method, and keeps the same **Satellite trail removal** step after registration. `Deband_WBPP.js` adds the
 same **Deband** step without trail removal, for banding only.
 
-> **Not yet run inside PixInsight.** DebandDesat_WBPP 1.2 and Deband_WBPP 1.0 were tested outside PixInsight, against WBPP's own pipeline code
+> **Not yet run inside PixInsight.** DebandDesat_WBPP 1.3 and Deband_WBPP 1.0 were tested outside PixInsight, against WBPP's own pipeline code
 > with simulated PixInsight objects. Check the first run carefully (see below).
 
 **Set it up:**
@@ -181,7 +181,15 @@ to `false`: an update would replace the edited file. Changing a Deband parameter
   bright enough to saturate is removed. Its saturated pixels get the values of the matched reference, since the frame
   holds no information there. Where it crosses a star that is saturated in the reference too, those few pixels stay.
 - **Frames per group:** a group needs at least 3 frames, and many more for a good reference.
-- **Fast integration groups** are not processed.
+- **Fast integration groups** have no registration step, so their trails are not removed. WBPP's *Automatic
+  integration mode* (on by default) switches every light group of 200 frames or more to fast integration: from
+  Desat_WBPP 1.7 and DebandDesat_WBPP 1.3, such a group stops the run before calibration, with a message naming it.
+  Uncheck *Automatic integration mode*, or set the group's integration mode yourself (fast integration set by hand
+  only gives a warning, and that group keeps its trails).
+- **False detections** (new in Desat 3.2, not yet run inside PixInsight): lines along the border of the data,
+  one-sided steps and diffraction spikes of stars saturated in the reference are no longer removed as trails
+  (*Reject edge artifacts* and *Reject diffraction spikes*, on by default). A real trail that runs within 160 px of
+  the border of the data, parallel to it, over most of its length is rejected too.
 - **Older WBPP output folders:** don't use the standalone script's *WBPP mode* (cleaning `registered/` in place, with
   `.sat` originals) on a folder you process with the WBPP step. Run its **Restore originals** first.
 - **Very faint or very short trails** can stay below the detection threshold (on a test set: full-length trails

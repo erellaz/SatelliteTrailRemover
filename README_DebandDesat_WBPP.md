@@ -4,11 +4,13 @@ A pipeline builder for WeightedBatchPreprocessing (WBPP) that adds two steps to 
 
 1. **Deband**, before registration: CMOS row and column banding is removed from every light frame with the
    Deband 2.1 method.
-2. **Satellite trail removal**, after registration: the Desat 3.1 step of `Desat_WBPP.js` 1.6, with its
-   drizzle support and the removal of saturated trails. With drizzle on, the frames drizzle reads are the debanded frames, and their trails are removed in
+2. **Satellite trail removal**, after registration: the Desat 3.3 step of `Desat_WBPP.js` 1.8, with its
+   drizzle support, the removal of saturated trails, the trail extent along each line, the rejection of edge
+   artifacts and diffraction spikes, and its
+   fast-integration guard. With drizzle on, the frames drizzle reads are the debanded frames, and their trails are removed in
    copies in `detrailed/<group>/drizzle/` (see `README_Desat_WBPP.md`, section Drizzle).
 
-DebandDesat_WBPP 1.2 · Author: Erellaz · License: MIT
+DebandDesat_WBPP 1.4 · Author: Erellaz · License: MIT
 
 Not yet run inside PixInsight. It was tested in Node.js against WBPP 3.1.2's own operation queue and cache, with
 mocks of the PixInsight classes (see [Testing](#testing)).
@@ -40,7 +42,7 @@ Each step uses the parameters saved by its standalone script:
 - **Trail removal:** Desat (Script › BlackRig › Desat), as with
   `Desat_WBPP.js`.
 
-Without saved settings, the defaults of Deband 2.1 and Desat 3.1 are used. The console
+Without saved settings, the defaults of Deband 2.1 and Desat 3.3 are used. The console
 says which.
 
 Constants at the top of `DebandDesat_WBPP.js`:
@@ -124,12 +126,12 @@ Developer tests in `tests/` (Node.js, not part of the release package):
     row-only iterators and with a failing thread;
   - measurement and registration read the debanded frames; HISTORY and `FDRMS` written; report; cache; settings
     changes; CFA with combined and separated debayer output; the two switches; inputs never modified.
-- `test_builder.js` (92 checks) run on `DebandDesat_WBPP.js`: the trail step behaves exactly as in
-  `Desat_WBPP.js` 1.6, drizzle included.
+- `test_builder.js` (99 checks) run on `DebandDesat_WBPP.js`: the trail step behaves exactly as in
+  `Desat_WBPP.js` 1.7, drizzle and the fast-integration guard included.
 - `test_drizzle.js` (22 checks): the drizzle code, identical in both builders.
 - `test_debanddesat.js` run on `Deband_WBPP.js` (38 checks): the same checks of the deband step, and no trail
   step in the pipeline, nothing written to `detrailed/`.
-- `check_core.js`: both embedded cores are verbatim copies of Deband 2.1's and Desat 3.1's, and the core of
+- `check_core.js`: both embedded cores are verbatim copies of Deband 2.1's and Desat 3.3's, and the core of
   `Deband_WBPP.js` is Deband 2.1's.
 
 Not covered: PixInsight's own file reading and writing, threads and memory, and WBPP's real operations around the
@@ -139,6 +141,8 @@ step.
 
 | Version | Changes |
 |---|---|
+| 1.4 | Core of Desat 3.3: a detected line is removed only where its trail is (option *Stop line removal where the trail ends* of Desat, on by default); the diffraction spike test measures the spike directions in the reference and each frame's rotation, and checks lines as well as blobs, only along those directions; the trail cache of earlier runs is not reused (the core version is in its key). Deband step and its cache unchanged. |
+| 1.3 | Core of Desat 3.2: lines along the border of the data, one-sided steps and diffraction spikes are no longer removed as trails (options *Reject edge artifacts* and *Reject diffraction spikes* of Desat, on by default); the trail cache of earlier runs is not reused (the core version is in its key). A light group switched to fast integration by WBPP's *Automatic integration mode* stops the run (its trails were silently kept). Deband step and its cache unchanged. |
 | 1.2 | Core of Desat 3.1: saturated trails are removed (option *Remove saturated trails* of Desat, on by default). Only frames with a saturated trail get a different result, but the trail cache of earlier runs is not reused (the core version is in its key). Deband step and its cache unchanged. |
 | 1.1 | Drizzle: trails are also removed from the debanded frames drizzle integration reads (the trail step of `Desat_WBPP.js` 1.5). Trail results and caches unchanged. |
 | 1.0 | First version: Deband 2.1 before registration; the Desat WBPP builder 1.4 after it (core 3.0 and cache keys unchanged: with deband off, its cached results are reused). |

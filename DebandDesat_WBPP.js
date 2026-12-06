@@ -77,9 +77,10 @@
 //      trails, so this stack is trail-free.  Saved as
 //      <output>/detrailed/<group>/STR_reference.xisf.
 //   2. Every registered frame is matched to the reference and searched for
-//      trails with the Desat 3.1 method (adaptive match, line
+//      trails with the Desat 3.3 method (adaptive match, line
 //      and blob detection, along-track removal, double trails, wide trails,
-//      saturated trails).
+//      saturated trails, trail extent along each line, rejection of edge
+//      artifacts and diffraction spikes).
 //   3. A frame with a trail gets a cleaned copy in <output>/detrailed/<group>/
 //      (same file name) and WBPP continues with that copy: local normalization
 //      and integration see the cleaned frame.  Frames without trail are not
@@ -104,6 +105,16 @@
 // why.  With drizzle off nothing is written for drizzle; WBPP is pointed at
 // the .xdrz copy, which ImageIntegration updates.
 //
+// FAST INTEGRATION
+// A light group integrated with fast integration has no registration step, so
+// its trails cannot be removed (its frames are still debanded).  WBPP's
+// "Automatic integration mode" (on by default) switches every light group of
+// 200 frames or more to fast integration: such a group stops the run before
+// anything is calibrated, with a message naming it.  Uncheck Automatic
+// integration mode, or set the integration mode of the group yourself.  Fast
+// integration set by hand on a group (or WBPP's fast mode) is accepted with a
+// warning: that group keeps its trails, the other groups are cleaned.
+//
 // INSTALL
 // WBPP > Pipeline tab > Pipeline builder: enable it and select this file.
 // This file is evaluated by WBPP, not run from the Script menu: it has no
@@ -115,7 +126,24 @@
 // which reads this file as text and evaluates it.  No signature is needed:
 // WBPP does not check one on the files it evaluates.
 //
-// Version 1.2
+// Version 1.4
+//   1.4  core of Desat 3.3: a detected line is removed only where its trail
+//        is ("Stop line removal where the trail ends" of the standalone Desat
+//        dialog, on by default; before, the rest of the line lost the
+//        positive half of its noise); the diffraction spike test measures the
+//        spike directions in the reference and each frame's rotation, checks
+//        lines as well as blobs, only along those directions, and needs the
+//        residual on both sides of the star; the trail cache of earlier runs is
+//        not reused (the core version is in its key); the deband step and its
+//        cache are unchanged
+//   1.3  core of Desat 3.2: edge artifacts (lines along the data border, one-
+//        sided steps) and diffraction spikes are no longer removed as trails
+//        ("Reject edge artifacts" and "Reject diffraction
+//        spikes" of the standalone Desat dialog, on by default); the trail cache
+//        of earlier runs is not reused (the core version is in its key); the
+//        deband step and its cache are unchanged.  Light groups switched to fast
+//        integration by WBPP's Automatic integration mode stop the run (see FAST
+//        INTEGRATION); before, their trails were silently kept
 //   1.2  core of Desat 3.1: saturated trails are removed ("Remove saturated
 //        trails" of the standalone Desat dialog, on by default); frames without
 //        a saturated patch on the sky give the same trail results as 1.1, but
@@ -133,7 +161,7 @@
 // License: MIT (see the LICENSE file next to this script)
 // ----------------------------------------------------------------------------
 
-var DD_VERSION = "1.2";      // this WBPP builder
+var DD_VERSION = "1.4";      // this WBPP builder
 var DD_DEBAND  = true;       // remove banding before registration (Deband)
 var DD_DETRAIL = true;       // remove satellite trails after registration (Desat)
 
@@ -146,7 +174,7 @@ var STRW_REF_SIGMA_HIGH = 2.5;            // lower = trails rejected more comple
 
 var FD_VERSION   = "2.1";   // Deband core below (verbatim copy of 2.1)
 var FDW_CACHE_VERSION = "1.0";    // version of the deband results, part of the cache keys: bump when they change
-var STR_VERSION  = "3.1";   // Desat core below (verbatim copy of 3.1)
+var STR_VERSION  = "3.3";   // Desat core below (verbatim copy of 3.3)
 var STRW_VERSION = "DebandDesat_WBPP " + DD_VERSION;   // shown in the trail step's console output and HISTORY
 var STRW_CACHE_VERSION = "1.1";   // version of the trail results, part of the cache keys: bump when they change
 
@@ -877,6 +905,29 @@ var STR_DET_BIN    = 16;     // residual binning for the line search
 var STR_DET_DTHETA = 0.2;    // Radon angle step (degrees)
 var STR_DET_MINLEN = 60;     // minimum line length in binned px (~1000 px)
 var STR_DET_MAXLINES = 8;
+// 3.2 false-detection tests (P.rejectEdges: STR_borderShare and the side levels of STR_refineLine;
+// P.rejectSpikes: STR_spikeStar, the geometric part of the 3.3 blob test)
+var STR_EDGE_K = 3;            // a line's peak must exceed the higher side by this many noise units
+var STR_EDGE_MINPX = 200;      // samples needed to judge one side of a line
+var STR_SPIKE_MAXLEN = 1500;   // px: a longer blob is never taken for a diffraction spike
+var STR_BORDER_DIST = 160;     // px: a line with no data within this distance, on one side ...
+var STR_BORDER_FRAC = 0.6;     // ... over at least this share of its length runs along the data border
+// 3.3 trail extent along a line (P.trimLines: STR_lineExtent)
+var STR_EXT_SEG = 64;          // px: along-track segment
+var STR_EXT_MIN = 1024;        // px: shortest end stretch that is cut off
+var STR_EXT_K = 2;             // an end stretch is empty below this many noise units ...
+var STR_EXT_FRAC = 0.03;       // ... plus this share of the trail's median amplitude
+var STR_EXT_FLOOR = 0.03;      // sigma/px: an end stretch fainter than this is empty in any case
+var STR_EXT_BRIGHT = 0.3;      // sigma/px: a 256 px window this bright (and 5 noise units) is never cut
+var STR_EXT_PAD = 256;         // px kept beyond the last trail signal
+// 3.3 diffraction spike pattern (P.rejectSpikes: STR_spikePattern, STR_frameRotation, STR_spikeLine/Blob)
+var STR_SPK_NBIN = 1440;       // angle bins over 360 deg (0.25 deg)
+var STR_SPK_NSTAR = 6;         // brightest saturated stars measured
+var STR_SPK_PEAK = 6;          // a spike direction peaks at least this many noise units ...
+var STR_SPK_REL = 0.1;         // ... and this share of the strongest one (field stars meeting by chance)
+var STR_SPK_SEARCH = 3;        // deg: largest rotation of a frame's spikes against the stack's
+var STR_SPK_TOL = 0.5;         // deg: a line or blob within this angle of a spike direction is checked
+var STR_SPK_RATIO = 0.5;       // the weaker side of the star must hold this share of the stronger one
 
 // Running median of a (Float64Array, length n) over +-half samples, evaluated every
 // max(1, half/8) samples and linearly interpolated (3.0, robust pedestal).
@@ -1040,6 +1091,31 @@ function STR_chord(L, W, H) {
       if (tb < t1) t1 = tb;
    }
    L.a0 = t0; L.a1 = t1;
+}
+
+// 3.2: share of line L that runs along the border of the data, on one side.  A registered frame
+// often falls off over its last ~100 px before its registration border (or the frame edge); the
+// local match leaves a positive band at the start of that fall-off, parallel to the border, that
+// the line search takes for a trail (NGC 1760: 31 such lines, 42-109 px inside the border).
+// Every 128 px along the chord, at the points that hold data, each side is scanned in 8 px steps
+// out to STR_BORDER_DIST px for a pixel without data or outside the frame.  Returns the larger of
+// the two sides' shares of those points (0 with fewer than 4 points: not judged).
+function STR_borderShare(L, valid, W, H) {
+   var n = 0, hit = [0, 0], a, s, d, x, y, x0, y0, sg;
+   for (a = L.a0 + 64; a < L.a1; a += 128) {
+      x0 = L.px + a * L.ux; y0 = L.py + a * L.uy;
+      x = Math.round(x0); y = Math.round(y0);
+      if (x < 0 || y < 0 || x >= W || y >= H || !valid[y * W + x]) continue;   // the line itself is off the data here
+      n++;
+      for (s = 0; s < 2; s++) {
+         sg = s === 0 ? 1 : -1;
+         for (d = 8; d <= STR_BORDER_DIST; d += 8) {
+            x = Math.round(x0 + sg * d * L.nx); y = Math.round(y0 + sg * d * L.ny);
+            if (x < 0 || y < 0 || x >= W || y >= H || !valid[y * W + x]) { hit[s]++; break; }
+         }
+      }
+   }
+   return n >= 4 ? Math.max(hit[0], hit[1]) / n : 0;
 }
 
 // Calls fn(idx, a, d) for every pixel with a in [a0, a1] and |d| <= hw
@@ -1213,6 +1289,28 @@ function STR_refineLine(L, diff, incl, W, H, sigma, opt) {
    var wThr = Math.max(0.02 * peak, 3 * nz), ext;
    for (ext = 0; ext < 15 && lo > 0 && ps[lo - 1] > wThr; ext++) lo--;
    for (ext = 0; ext < 15 && hi < nW - 1 && ps[hi + 1] > wThr; ext++) hi++;
+   // 3.2: level of the residual on each side of the trail, each side alone (a band from 8 to 40 px
+   // beyond the extent, measured with its own pass so that it never falls outside the profile
+   // window), and the margin of the peak over the higher one in units of its noise.  A trail
+   // stands above both sides; a step stands above one side only, and the wing level above (mean of
+   // both sides) made it look like a ridge.  A side with fewer than STR_EDGE_MINPX samples is not
+   // judged.  Used by STR_detectTrails (P.rejectEdges).
+   var sLv = [0, 0], sN = [0, 0], sS = [0, 0], sd, eL = lo - dW, eR = hi - dW;
+   STR_corridor(L, L.a0, L.a1, Math.max(-eL, eR) + 40.49, W, H, function(idx, a, d) {
+      if (!incl[idx]) return;
+      var k3 = (d <= eL - 8 && d >= eL - 40) ? 0 : ((d >= eR + 8 && d <= eR + 40) ? 1 : -1);
+      if (k3 < 0) return;
+      var vv = diff[idx]; if (vv > 50 * sigma) vv = 50 * sigma; else if (vv < -5 * sigma) vv = -5 * sigma;
+      sS[k3] += vv; sN[k3] += 1;
+   });
+   for (sd = 0; sd < 2; sd++) sLv[sd] = sN[sd] > 0 ? sS[sd] / sN[sd] - wl : 0;
+   var eMarg = Infinity, eSide = -1, eNz;
+   for (sd = 0; sd < 2; sd++) {
+      if (sN[sd] < STR_EDGE_MINPX) continue;
+      eNz = Math.sqrt(nz * nz + sigma * sigma / sN[sd]);
+      if ((peak - sLv[sd]) / eNz < eMarg) { eMarg = (peak - sLv[sd]) / eNz; eSide = sd; }
+   }
+   L.sideL = sLv[0]; L.sideR = sLv[1]; L.edgeMargin = eMarg; L.edgeSide = eSide;
    var dL = lo - dW, dR = hi - dW, cOff = 0.5 * (dL + dR), hw = Math.ceil(0.5 * (dR - dL)) + 3;
    if (peak > 0 && Math.abs(cOff) >= 1) {      // re-centre the line on the extent
       L.px += cOff * L.nx; L.py += cOff * L.ny;
@@ -1471,10 +1569,467 @@ function STR_elongatedBlobs(w, W, H, minLen, minAspect) {
       if (len >= minLen && len / wid >= minAspect) {
          var pix = new Int32Array(n);
          for (j = 0; j < n; j++) pix[j] = buf[j];
-         out.push({ len: len, wid: wid, cx: mx, cy: my, n: n, pix: pix });
+         out.push({ len: len, wid: wid, cx: mx, cy: my, n: n, pix: pix, ex: ex, ey: ey, pmin: pmin, pmax: pmax });
       }
    }
    return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3.2: stars saturated in the stack: 8-connected patches of valid pixels >= lev.
+// Returns [{cx, cy, r}] (centroid, radius of a disc of the same area).
+// ---------------------------------------------------------------------------
+function STR_saturatedStars(stack, valid, W, H, lev) {
+   var N = W * H, out = [], i, k, n, qt, idx, x, y, dx, dy, nx, ny, nb, sx, sy, nSat = 0;
+   for (i = 0; i < N; i++) if (valid[i] && stack[i] >= lev) nSat++;
+   if (nSat === 0) return out;
+   var seen = new Uint8Array(N), q = new Int32Array(nSat);
+   for (i = 0; i < N; i++) {
+      if (seen[i] || !valid[i] || !(stack[i] >= lev)) continue;
+      qt = 0; q[qt++] = i; seen[i] = 1; sx = 0; sy = 0;
+      for (k = 0; k < qt; k++) {
+         idx = q[k]; x = idx % W; y = (idx - x) / W; sx += x; sy += y;
+         for (dy = -1; dy <= 1; dy++) {
+            ny = y + dy; if (ny < 0 || ny >= H) continue;
+            for (dx = -1; dx <= 1; dx++) {
+               nx = x + dx; if (nx < 0 || nx >= W) continue;
+               nb = ny * W + nx;
+               if (!seen[nb] && valid[nb] && stack[nb] >= lev) { seen[nb] = 1; q[qt++] = nb; }
+            }
+         }
+      }
+      n = qt;
+      out.push({ cx: sx / n, cy: sy / n, r: Math.sqrt(n / Math.PI) });
+   }
+   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3.2: diffraction spike test for an elongated blob B (STR_elongatedBlobs).  A spike lies on a
+// line through the core of a bright star; the saturation guard and the brightness tolerance keep
+// the weight at 0 near the core, so the blob stops short of the star.  B is a spike when it is
+// at most STR_SPIKE_MAXLEN long and a star saturated in the stack lies on its axis (within its
+// radius + 4 px + half the blob width) and along it within one blob length (at least 100 px)
+// beyond either end, or inside the blob.  Returns the star, or null.
+// ---------------------------------------------------------------------------
+function STR_spikeStar(B, stars) {
+   if (B.len > STR_SPIKE_MAXLEN) return null;
+   var G = Math.max(100, B.len), k, s, dx, dy, t, d;
+   for (k = 0; k < stars.length; k++) {
+      s = stars[k]; dx = s.cx - B.cx; dy = s.cy - B.cy;
+      t = dx * B.ex + dy * B.ey;
+      d = Math.abs(dy * B.ex - dx * B.ey);
+      if (d <= s.r + 4 + 0.5 * B.wid && t >= B.pmin - G && t <= B.pmax + G) return s;
+   }
+   return null;
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: trail extent along line L.  A line is searched and modelled from one edge of the frame to the
+// other; when the trail starts or stops inside the frame, the along-track model ran over the empty
+// rest of the corridor and kept the positive half of the noise there (NGC 1760: 0.04 to 0.36 sigma/px
+// removed along 5900 px without trail).  The corridor is cut into STR_EXT_SEG px segments.  The level
+// of a segment is the amplitude of the line's own mean cross-profile fitted to the segment's residual
+// above its side bands (8 to 40 px beyond the corridor), in sigma/px at the profile's peak: a matched
+// filter, which keeps a faint wide trail measurable.  The noise of a segment is the robust scatter of
+// the differences between neighbouring segments (random noise, correlated noise of a registered frame
+// and star mismatch alike, whatever the trail's level).  From each end, the longest stretch of at least
+// STR_EXT_MIN px is cut off that (1) holds no bright part (3 of 4 segments of a 256 px window above
+// STR_EXT_BRIGHT sigma: a flare, a spike next to its star; a star or a galaxy is shorter), (2) has a
+// median level below the largest of STR_EXT_K noise units of that median, STR_EXT_FRAC x the median
+// level of the rest of the line and STR_EXT_FLOOR sigma, (3) has a median level significantly below
+// that of the rest of the line (STR_EXT_K noise units: a faint, noisy line whose end cannot be told from
+// the rest is left whole), and (4) whose last 256 px next to the cut pass (1)-(3) as well (the cut does
+// not reach into a trail that fades in).  STR_EXT_PAD px are kept beyond the cut.  The median ignores a
+// star's mismatch in a few segments.  A whole end stretch is judged, not each segment: along a faint
+// trail a stretch of 1024 px holds many noise units of signal, so it is not cut.  Sets L.a0, L.a1;
+// returns [cut at the start, cut at the end] in px.
+// ---------------------------------------------------------------------------
+function STR_lineExtent(L, diff, incl, W, H, sigma) {
+   var SEG = STR_EXT_SEG, a0 = L.a0, len = L.a1 - L.a0, nS = Math.max(1, Math.ceil(len / SEG));
+   var hw = L.hw, nd = 2 * hw + 1, k, di;
+   var S = new Float64Array(nS * nd), C = new Float64Array(nS * nd);
+   var sl = new Float64Array(nS), nl = new Float64Array(nS), vLo = -5 * sigma, vHi = 50 * sigma;
+   STR_corridor(L, L.a0, L.a1, hw + 40.49, W, H, function(idx, a, d) {
+      if (!incl[idx]) return;
+      var kk = Math.floor((a - a0) / SEG); if (kk < 0) kk = 0; if (kk >= nS) kk = nS - 1;
+      var v = diff[idx]; if (v > vHi) v = vHi; else if (v < vLo) v = vLo;
+      var ad = d < 0 ? -d : d;
+      if (ad <= hw) { var b = Math.round(d) + hw; if (b >= 0 && b < nd) { S[kk * nd + b] += v; C[kk * nd + b]++; } }
+      else if (ad >= hw + 8 && ad <= hw + 40) { sl[kk] += v; nl[kk]++; }
+   });
+   // mean cross-profile of the line above the side level, smoothed, >= 0, peak 1
+   var sd = new Float64Array(nS), okS = new Uint8Array(nS), g = new Float64Array(nd), gc = new Float64Array(nd), gs = new Float64Array(nd);
+   for (k = 0; k < nS; k++) if (nl[k] >= 20) { okS[k] = 1; sd[k] = sl[k] / nl[k]; }
+   for (k = 0; k < nS; k++) {
+      if (!okS[k]) continue;
+      for (di = 0; di < nd; di++) { g[di] += S[k * nd + di] - C[k * nd + di] * sd[k]; gc[di] += C[k * nd + di]; }
+   }
+   var gp = 0;
+   for (di = 0; di < nd; di++) g[di] = gc[di] > 0 ? g[di] / gc[di] : 0;
+   for (di = 0; di < nd; di++) {
+      gs[di] = (g[Math.max(0, di - 1)] + g[di] + g[Math.min(nd - 1, di + 1)]) / 3;
+      if (gs[di] < 0) gs[di] = 0;
+      if (gs[di] > gp) gp = gs[di];
+   }
+   if (!(gp > 0)) return [0, 0];
+   for (di = 0; di < nd; di++) gs[di] /= gp;
+   // segment levels (sigma/px at the profile's peak) and their predicted weights
+   var s = new Float64Array(nS), wt = new Float64Array(nS), num, den;
+   for (k = 0; k < nS; k++) {
+      if (!okS[k]) continue;
+      num = 0; den = 0;
+      for (di = 0; di < nd; di++) {
+         num += gs[di] * (S[k * nd + di] - C[k * nd + di] * sd[k]);
+         den += gs[di] * gs[di] * C[k * nd + di];
+      }
+      if (den < 5) continue;
+      s[k] = num / den; wt[k] = den / (sigma * sigma);
+   }
+   S = null; C = null;
+   // noise of a segment: robust scatter of neighbour differences
+   var dfs = [], dev = [], prev = -1, md;
+   for (k = 0; k < nS; k++) if (wt[k] > 0) { if (prev >= 0) dfs.push(s[k] - s[prev]); prev = k; }
+   if (dfs.length < 8) return [0, 0];
+   md = STR_median(dfs.slice(0));
+   for (k = 0; k < dfs.length; k++) dev.push(Math.abs(dfs[k] - md));
+   var eSeg = 1.4826 * STR_median(dev) / Math.SQRT2;
+   if (!(eSeg > 0)) return [0, 0];
+   var need = Math.ceil(STR_EXT_MIN / SEG), tail = Math.ceil(256 / SEG), lo = 0, hi = nS, it, ins, mu = 0, nlo, nhi;
+   var floor = STR_EXT_FLOOR * sigma, bright = STR_EXT_BRIGHT * sigma;
+   var cs = new Float64Array(nS + 1), cw = new Float64Array(nS + 1), hot = new Uint8Array(nS), wm, ww, nb, j2;
+   for (k = 0; k < nS; k++) { cs[k + 1] = cs[k] + wt[k] * s[k]; cw[k + 1] = cw[k] + wt[k]; }
+   for (k = 0; k + tail <= nS; k++) {   // 3 of 4 segments bright: a compact object (star, galaxy, mismatch) is not
+      ww = cw[k + tail] - cw[k];
+      if (!(ww > 0)) continue;
+      wm = (cs[k + tail] - cs[k]) / ww;
+      nb = 0;
+      for (j2 = k; j2 < k + tail; j2++) if (wt[j2] > 0 && s[j2] > bright) nb++;
+      if (wm > bright && wm > 5 * eSeg / Math.sqrt(tail) && nb >= tail - 1) hot[k] = 1;
+   }
+   function medOf(i0, i1) {   // [median, its noise, count] of the segments [i0, i1) with data
+      var v = [], j;
+      for (j = i0; j < i1; j++) if (wt[j] > 0) v.push(s[j]);
+      return v.length ? [STR_median(v), 1.2533 * eSeg / Math.sqrt(v.length), v.length] : [0, 0, 0];
+   }
+   // segments [i0, i1) are empty: no bright window, median level below the threshold, and significantly
+   // below the median level of the rest of the trail, segments [r0, r1) (a faint, noisy line whose end
+   // stretch cannot be told from the rest is never cut)
+   function empty(i0, i1, r0, r1) {
+      var j, a = medOf(i0, i1), b = medOf(r0, r1);
+      for (j = i0; j + tail <= i1; j++) if (hot[j]) return false;
+      if (a[2] < 3) return true;
+      if (b[2] < 4) return false;
+      return a[0] < Math.max(STR_EXT_K * a[1], STR_EXT_FRAC * b[0], floor)
+         && b[0] - a[0] > STR_EXT_K * Math.sqrt(a[1] * a[1] + b[1] * b[1]);
+   }
+   for (it = 0; it < 3; it++) {
+      ins = [];
+      for (k = lo; k < hi; k++) if (wt[k] > 0) ins.push(s[k]);
+      if (ins.length < 4) break;
+      mu = STR_median(ins);
+      if (!(mu > 0)) mu = 0;
+      nlo = 0; nhi = nS;
+      for (k = need; k < hi - 1; k++) if (empty(0, k, k, hi) && empty(k - tail, k, k, hi)) nlo = k;
+      for (k = nS - need; k > nlo + 1; k--) if (empty(k, nS, nlo, k) && empty(k, k + tail, nlo, k)) nhi = k;
+      if (nlo === lo && nhi === hi) break;
+      lo = nlo; hi = nhi;
+   }
+   var cut0 = 0, cut1 = 0;
+   if (lo > 0) { cut0 = Math.max(0, lo * SEG - STR_EXT_PAD); L.a0 = a0 + cut0; }
+   if (hi < nS) { cut1 = Math.max(0, len - (hi * SEG + STR_EXT_PAD)); L.a1 = a0 + len - cut1; }
+   L.extNoise = eSeg; L.extLevel = mu;
+   return [cut0, cut1];
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: angular profile of img around star st, over the ring rIn <= rho < rOut: each pixel in units of
+// the noise of its 2 px ring above the ring's median (clipped to [-5, 10]), mean per bin of
+// 360 / STR_SPK_NBIN deg (angle of (dx, dy), y down) in each of 5 radial bands, median over the bands (a
+// spike is long and radial, a field star in the ring is compact), smoothed over 3 bins.  Returns
+// {med, mean} (Float64Array(STR_SPK_NBIN) each: the median over the bands, to detect a spike, and the
+// mean over the whole ring, to locate it), or null when the ring holds too few valid pixels.
+// Bin b holds the angles [b, b + 1) x 360 / STR_SPK_NBIN deg.
+// ---------------------------------------------------------------------------
+function STR_angProfile(img, valid, W, H, st, rIn, rOut) {
+   var nR = Math.ceil((rOut - rIn) / 2), rings = [], k, j, x, y, idx, dx, dy, rho, ri, n = 0;
+   for (k = 0; k < nR; k++) rings.push([]);
+   var x0 = Math.max(0, Math.floor(st.cx - rOut)), x1 = Math.min(W - 1, Math.ceil(st.cx + rOut));
+   var y0 = Math.max(0, Math.floor(st.cy - rOut)), y1 = Math.min(H - 1, Math.ceil(st.cy + rOut));
+   for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) {
+      idx = y * W + x; if (!valid[idx]) continue;
+      dx = x - st.cx; dy = y - st.cy; rho = Math.sqrt(dx * dx + dy * dy);
+      if (rho < rIn || rho >= rOut) continue;
+      rings[Math.floor((rho - rIn) / 2)].push(img[idx]); n++;
+   }
+   if (n < 2000) return null;
+   var med = new Float64Array(nR), nz = new Float64Array(nR), r2, dv;
+   for (k = 0; k < nR; k++) {
+      r2 = rings[k]; if (r2.length < 50) continue;
+      med[k] = STR_median(r2);
+      dv = new Array(r2.length);
+      for (j = 0; j < r2.length; j++) dv[j] = Math.abs(r2[j] - med[k]);
+      nz[k] = 1.4826 * STR_median(dv);
+   }
+   rings = null;
+   var NB = STR_SPK_NBIN, NBD = 5, sum = new Float64Array(NB * NBD), cnt = new Float64Array(NB * NBD), v, b, bd;
+   for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) {
+      idx = y * W + x; if (!valid[idx]) continue;
+      dx = x - st.cx; dy = y - st.cy; rho = Math.sqrt(dx * dx + dy * dy);
+      if (rho < rIn || rho >= rOut) continue;
+      ri = Math.floor((rho - rIn) / 2); if (!(nz[ri] > 0)) continue;
+      // background linearly interpolated between ring centres: within a ring the halo still falls, and
+      // the pixels along the pixel axes sit at whole radii (a bias of a few noise units at 0 and 90 deg)
+      var fr = (rho - rIn) / 2 - 0.5, r0i = Math.floor(fr), tt = fr - r0i, r1i = r0i + 1, bg;
+      if (r0i < 0) { r0i = 0; tt = 0; }
+      if (r1i >= nR || !(nz[r1i] > 0)) { r1i = r0i; tt = 0; }
+      if (!(nz[r0i] > 0)) { r0i = r1i; tt = 0; }
+      bg = med[r0i] * (1 - tt) + med[r1i] * tt;
+      v = (img[idx] - bg) / nz[ri]; if (v > 10) v = 10; else if (v < -5) v = -5;
+      b = Math.floor((Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360 * NB / 360) % NB;
+      bd = Math.min(NBD - 1, Math.floor((rho - rIn) * NBD / (rOut - rIn)));
+      sum[bd * NB + b] += v; cnt[bd * NB + b]++;
+   }
+   // median over 5 radial bands: a spike runs through all of them, a field star sits in one
+   var p = new Float64Array(NB), pm = new Float64Array(NB), out = new Float64Array(NB), outM = new Float64Array(NB), mv, ts, tc;
+   for (b = 0; b < NB; b++) {
+      mv = []; ts = 0; tc = 0;
+      for (bd = 0; bd < NBD; bd++) if (cnt[bd * NB + b] > 0) {
+         mv.push(sum[bd * NB + b] / cnt[bd * NB + b]); ts += sum[bd * NB + b]; tc += cnt[bd * NB + b];
+      }
+      p[b] = mv.length >= 3 ? STR_median(mv) : 0;
+      pm[b] = tc > 0 ? ts / tc : 0;
+   }
+   for (b = 0; b < NB; b++) {
+      out[b] = (p[(b + NB - 1) % NB] + p[b] + p[(b + 1) % NB]) / 3;
+      outM[b] = (pm[(b + NB - 1) % NB] + pm[b] + pm[(b + 1) % NB]) / 3;
+   }
+   return { med: out, mean: outM };
+}
+
+// Diffraction spikes are centrosymmetric (the pattern is the squared modulus of the Fourier transform
+// of the real aperture): profile p over 360 deg folded to 180 deg as min(p(theta), p(theta + 180)), so
+// that only a direction bright on both sides of the star counts (a field star in the ring, or a trail
+// that ends at the star, is one-sided).  Returned in units of its own noise (MAD), median removed.
+function STR_foldProfile(p) {
+   var NH = STR_SPK_NBIN / 2, q = new Float64Array(NH), b, md, dv = [];
+   for (b = 0; b < NH; b++) q[b] = Math.min(p[b], p[b + NH]);
+   var a = Array.prototype.slice.call(q);
+   md = STR_median(a);
+   for (b = 0; b < NH; b++) dv.push(Math.abs(q[b] - md));
+   var nz = 1.4826 * STR_median(dv);
+   if (!(nz > 0)) return null;
+   for (b = 0; b < NH; b++) q[b] = (q[b] - md) / nz;
+   return q;
+}
+
+// Peaks of a folded profile above thr, at least 2 deg apart, strongest first (at most 8), each refined
+// by a parabola: [{bin, val}]
+function STR_foldPeaks(Q, thr) {
+   var NH = Q.length, out = [], b, c, ok, sep = Math.round(2 * STR_SPK_NBIN / 360), cand = [];
+   for (b = 0; b < NH; b++) {
+      var qm = Q[(b + NH - 1) % NH], qp = Q[(b + 1) % NH];
+      if (Q[b] > thr && Q[b] >= qm && Q[b] >= qp) cand.push(b);
+   }
+   cand.sort(function(u, v) { return Q[v] - Q[u]; });
+   for (c = 0; c < cand.length && out.length < 8; c++) {
+      b = cand[c]; ok = true;
+      for (var j = 0; j < out.length; j++) {
+         var dd = Math.abs(b - Math.round(out[j].bin)); if (dd > NH / 2) dd = NH - dd;
+         if (dd < sep) { ok = false; break; }
+      }
+      if (!ok) continue;
+      var y0 = Q[(b + NH - 1) % NH], y1 = Q[b], y2 = Q[(b + 1) % NH], den = y0 - 2 * y1 + y2, off = 0;
+      if (den < 0) { off = 0.5 * (y0 - y2) / den; if (off > 0.5) off = 0.5; else if (off < -0.5) off = -0.5; }
+      out.push({ bin: (b + off + NH) % NH, val: y1 });
+   }
+   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: diffraction spike pattern of the stack.  Around the STR_SPK_NSTAR largest stars saturated in the
+// stack (radius >= 2 px), the angular profile of the stack over the ring 2r + 20 <= rho < 2r + 270 px
+// is folded (STR_foldProfile); the stars whose folded profile peaks at STR_SPK_PEAK noise units or more
+// are summed, and the peaks of the sum (at least STR_SPK_PEAK noise units and STR_SPK_REL x the
+// strongest: two field stars on opposite sides of the star make a weak peak) are the spike directions
+// (modulo 180 deg).  Any number of spikes,
+// at any angles: 4 at 90 deg (two vanes), 6 at 60 deg (three vanes), the 6 + 2 of a segmented mirror.
+// The stack holds no trail (rejected by the integration), so one star is enough.  Returns
+// {axes: [deg], stars: [{st, rIn, rOut}]} or null (no spike seen: no spike test).
+// ---------------------------------------------------------------------------
+function STR_spikePattern(stack, valid, W, H, stars) {
+   var cand = [], k, b, NH = STR_SPK_NBIN / 2;
+   for (k = 0; k < stars.length; k++) if (stars[k].r >= 2) cand.push(stars[k]);
+   cand.sort(function(u, v) { return v.r - u.r; });
+   if (cand.length > STR_SPK_NSTAR) cand.length = STR_SPK_NSTAR;
+   var Q = new Float64Array(NH), QM = new Float64Array(NH), used = [], all = [], p, q, qm, mx;
+   for (k = 0; k < cand.length; k++) {
+      var rIn = 2 * cand[k].r + 20, rOut = rIn + 250;
+      p = STR_angProfile(stack, valid, W, H, cand[k], rIn, rOut); if (p === null) continue;
+      q = STR_foldProfile(p.med); qm = STR_foldProfile(p.mean); if (q === null || qm === null) continue;
+      all.push({ st: cand[k], rIn: rIn, rOut: rOut });
+      mx = -1e30; for (b = 0; b < NH; b++) if (q[b] > mx) mx = q[b];
+      if (mx < STR_SPK_PEAK) continue;
+      for (b = 0; b < NH; b++) { Q[b] += q[b]; QM[b] += qm[b]; }
+      used.push(all[all.length - 1]);
+   }
+   if (used.length === 0) return null;
+   var a = Array.prototype.slice.call(Q), md = STR_median(a), dv = [];
+   for (b = 0; b < NH; b++) dv.push(Math.abs(Q[b] - md));
+   var nz = 1.4826 * STR_median(dv);
+   if (!(nz > 0)) return null;
+   for (b = 0; b < NH; b++) Q[b] = (Q[b] - md) / nz;
+   // detected on the median profile, located on the mean profile (the highest bin within 3 bins, then
+   // a parabola); the angle is that of the bin centre
+   var qmx = 0;
+   for (b = 0; b < NH; b++) if (Q[b] > qmx) qmx = Q[b];
+   var pk = STR_foldPeaks(Q, Math.max(STR_SPK_PEAK, STR_SPK_REL * qmx)), axes = [], sc = [], c0, cb, y0, y1, y2, dn, off;
+   for (k = 0; k < pk.length; k++) {
+      c0 = Math.round(pk[k].bin); cb = c0;
+      for (b = c0 - 3; b <= c0 + 3; b++) if (QM[(b + NH) % NH] > QM[(cb + NH) % NH]) cb = b;
+      y0 = QM[(cb - 1 + NH) % NH]; y1 = QM[(cb + NH) % NH]; y2 = QM[(cb + 1 + NH) % NH]; dn = y0 - 2 * y1 + y2; off = 0;
+      if (dn < 0) { off = 0.5 * (y0 - y2) / dn; if (off > 0.5) off = 0.5; else if (off < -0.5) off = -0.5; }
+      axes.push((((cb + off + 0.5) * 360 / STR_SPK_NBIN) % 180 + 180) % 180); sc.push(pk[k].val);
+   }
+   if (axes.length === 0) return null;
+   return { axes: axes, score: sc, stars: all, nUsed: used.length };
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: rotation of this frame's spikes against the stack's.  After registration the spikes of all
+// frames should coincide (a camera rotator's tolerance is undone by the registration, and a pattern is
+// symmetric under the 180 deg turn of a meridian flip), but a telescope whose aperture does not turn
+// by exactly 180 deg at the flip has two spike orientations, one per side of the meridian (NGC 1760:
+// 1.4 deg).  The frame's folded profile around the same stars is matched to the stack's directions as a
+// whole (sum over all directions, rotations within +-STR_SPK_SEARCH deg).  Returns {delta (deg), sig}
+// or null (the frame's spikes are too faint to measure).
+// ---------------------------------------------------------------------------
+function STR_frameRotation(sub, valid, W, H, pat) {
+   var NH = STR_SPK_NBIN / 2, Q = new Float64Array(NH), n = 0, k, b, p, q;
+   for (k = 0; k < pat.stars.length; k++) {
+      var S = pat.stars[k];
+      p = STR_angProfile(sub, valid, W, H, S.st, S.rIn, S.rOut); if (p === null) continue;
+      q = STR_foldProfile(p.med); if (q === null) continue;
+      for (b = 0; b < NH; b++) Q[b] += q[b];
+      n++;
+   }
+   if (n === 0) return null;
+   var a = Array.prototype.slice.call(Q), md = STR_median(a), dv = [];
+   for (b = 0; b < NH; b++) dv.push(Math.abs(Q[b] - md));
+   var nz = 1.4826 * STR_median(dv);
+   if (!(nz > 0)) return null;
+   var S2 = Math.round(STR_SPK_SEARCH * STR_SPK_NBIN / 360), db, best = -1e30, bestD = 0, sc = [], nA = pat.axes.length;
+   function val(x) {   // Q at fractional bin x (linear interpolation, circular)
+      var x0 = Math.floor(x), t = x - x0, i0 = ((x0 % NH) + NH) % NH, i1 = (i0 + 1) % NH;
+      return (Q[i0] - md) / nz * (1 - t) + (Q[i1] - md) / nz * t;
+   }
+   for (db = -S2; db <= S2; db++) {
+      var s = 0;
+      for (k = 0; k < nA; k++) s += val(pat.axes[k] * STR_SPK_NBIN / 360 - 0.5 + db);
+      sc.push(s);
+      if (s > best) { best = s; bestD = db; }
+   }
+   var i = bestD + S2, off = 0;
+   if (i > 0 && i < sc.length - 1) {
+      var den = sc[i - 1] - 2 * sc[i] + sc[i + 1];
+      if (den < 0) { off = 0.5 * (sc[i - 1] - sc[i + 1]) / den; if (off > 0.5) off = 0.5; else if (off < -0.5) off = -0.5; }
+   }
+   var sig = best / Math.sqrt(nA);
+   if (sig < STR_SPK_PEAK) return { delta: null, sig: sig };
+   return { delta: (bestD + off) * 360 / STR_SPK_NBIN, sig: sig };
+}
+
+// Spike direction of this frame matching a line or blob of direction (ux, uy): the axis angle (deg) of
+// the frame (stack direction + the frame's rotation), or null.  tolExtra widens the tolerance (blobs).
+function STR_spikeAxis(ux, uy, pat, rot, tolExtra) {
+   var phi = (Math.atan2(uy, ux) * 180 / Math.PI + 360) % 180, k, th, dd;
+   var known = rot !== null && rot.delta !== null, tol = STR_SPK_TOL + tolExtra + (known ? 0 : STR_SPK_SEARCH);
+   for (k = 0; k < pat.axes.length; k++) {
+      th = pat.axes[k] + (known ? rot.delta : 0);
+      dd = ((phi - th) % 180 + 180) % 180; if (dd > 90) dd = 180 - dd;
+      if (dd <= tol) return { angle: known ? th : phi, dev: dd, axis: pat.axes[k] };
+   }
+   return null;
+}
+
+// Residual level along the axis through (sx, sy) of direction (ux, uy), for t in [tA, tB]: mean of the
+// included pixels within 4 px of the axis minus that 10 to 24 px beside it; null with too few pixels.
+// The noise is doubled for the correlated noise of a registered frame.
+function STR_axisLevel(diff, incl, W, H, sx, sy, ux, uy, tA, tB, sigma) {
+   var sc = 0, nc = 0, ss = 0, ns = 0, t, d, ad, x, y, idx, v, vLo = -5 * sigma, vHi = 50 * sigma;
+   for (t = Math.ceil(tA); t <= tB; t++) {
+      for (d = -24; d <= 24; d++) {
+         ad = d < 0 ? -d : d; if (ad > 4 && ad < 10) continue;
+         x = Math.round(sx + t * ux - d * uy); y = Math.round(sy + t * uy + d * ux);
+         if (x < 0 || y < 0 || x >= W || y >= H) continue;
+         idx = y * W + x; if (!incl[idx]) continue;
+         v = diff[idx]; if (v > vHi) v = vHi; else if (v < vLo) v = vLo;
+         if (ad <= 4) { sc += v; nc++; } else { ss += v; ns++; }
+      }
+   }
+   if (nc < 100 || ns < 100) return null;
+   return { s: sc / nc - ss / ns, e: 2 * sigma * Math.sqrt(1 / nc + 1 / ns) };
+}
+
+// Symmetry about star st along the axis angle ang (deg): the residual over [t0, t1] (t0 > 0) on one
+// side and over [-t1, -t0] on the other.  A spike is bright on both sides (the residual of a frame
+// minus the stack is centrosymmetric when both are); a trail that ends at the star is one-sided.
+// side = 0 (a line, through the star): the fainter side must hold STR_SPK_RATIO of the brighter one;
+// side = +1 or -1 (a blob on that side): the other side must hold STR_SPK_RATIO of the blob's side, and
+// may be brighter (another trail can run there).  Returns {ok, judged, a, b} (a: the side t > 0).  Not
+// judged (ok) when one side has too few pixels (off the data).
+function STR_spikeSymmetry(st, ang, t0, t1, diff, incl, W, H, sigma, side) {
+   var ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
+   var A = STR_axisLevel(diff, incl, W, H, st.cx, st.cy, ux, uy, t0, t1, sigma);
+   var B = STR_axisLevel(diff, incl, W, H, st.cx, st.cy, -ux, -uy, t0, t1, sigma);
+   if (A === null || B === null) return { ok: true, judged: false, a: A, b: B };
+   var own, oth;
+   if (side > 0) { own = A; oth = B; }
+   else if (side < 0) { own = B; oth = A; }
+   else { own = A.s >= B.s ? A : B; oth = A.s >= B.s ? B : A; }
+   var ok = own.s > 3 * own.e && oth.s > 2 * oth.e && oth.s >= STR_SPK_RATIO * own.s;
+   return { ok: ok, judged: true, a: A, b: B };
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: diffraction spike test for a line (after STR_lineExtent) or an elongated blob.  Checked only
+// along this frame's spike directions (STR_spikeAxis, within STR_SPK_TOL deg; every other line or blob is
+// never taken for a spike); then a star saturated in the stack must lie on its axis, its signal must
+// stay within STR_SPIKE_MAXLEN px of that star, and the residual must be bright on both sides of the star
+// (STR_spikeSymmetry, from 2r + 20 px out to the farther end of the line or blob, at most
+// STR_SPIKE_MAXLEN px).  Returns {star, axis, sym} or null.
+// ---------------------------------------------------------------------------
+function STR_symText(sym, sigma) {
+   if (!sym.judged) return ", symmetry not judged (one side off the data)";
+   return ", residual on its two sides " + (sym.a.s / sigma).toFixed(3) + " / " + (sym.b.s / sigma).toFixed(3) + " sigma/px";
+}
+function STR_spikeLine(L, pat, rot, stars, diff, incl, W, H, sigma) {
+   var ax = STR_spikeAxis(L.ux, L.uy, pat, rot, 0), k, s, dx, dy, t, d, t0, t1, sym;
+   if (ax === null) return null;
+   for (k = 0; k < stars.length; k++) {
+      s = stars[k]; dx = s.cx - L.px; dy = s.cy - L.py;
+      t = dx * L.ux + dy * L.uy; d = Math.abs(dx * L.nx + dy * L.ny);
+      if (d > s.r + 4 + L.hw) continue;
+      if (t < L.a0 || t > L.a1) continue;
+      if (L.a0 < t - STR_SPIKE_MAXLEN - STR_EXT_PAD || L.a1 > t + STR_SPIKE_MAXLEN + STR_EXT_PAD) continue;   // the extent's margin
+      t0 = 2 * s.r + 20; t1 = Math.min(STR_SPIKE_MAXLEN, Math.max(t - L.a0, L.a1 - t));
+      if (t1 < t0 + 50) t1 = t0 + 50;
+      sym = STR_spikeSymmetry(s, ax.angle, t0, t1, diff, incl, W, H, sigma, 0);
+      if (sym.ok) return { star: s, axis: ax, sym: sym };
+   }
+   return null;
+}
+function STR_spikeBlob(B, pat, rot, stars, diff, incl, W, H, sigma) {
+   var s = STR_spikeStar(B, stars);
+   if (s === null) return null;
+   var ax = STR_spikeAxis(B.ex, B.ey, pat, rot, Math.atan(B.wid / B.len) * 180 / Math.PI);
+   if (ax === null) return null;
+   var dx = B.cx - s.cx, dy = B.cy - s.cy, t = Math.abs(dx * B.ex + dy * B.ey);
+   var t0 = 2 * s.r + 20, t1 = Math.min(STR_SPIKE_MAXLEN, t + 0.5 * B.len);
+   if (t1 < t0 + 50) t1 = t0 + 50;
+   var sgn = (B.cx - s.cx) * Math.cos(ax.angle * Math.PI / 180) + (B.cy - s.cy) * Math.sin(ax.angle * Math.PI / 180);
+   var sym = STR_spikeSymmetry(s, ax.angle, t0, t1, diff, incl, W, H, sigma, sgn >= 0 ? 1 : -1);
+   return sym.ok ? { star: s, axis: ax, sym: sym } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1491,6 +2046,46 @@ function STR_detectTrails(sub, stack, diff, valid, w, sp, W, H, P, sigma, log, d
    var lines = STR_radonDetect(diff, valid, W, H, zThr, sigma, log);
    var tR = Date.now() - t0;
    var blobs = STR_elongatedBlobs(w, W, H, minLen, minAsp);
+   // 3.3: diffraction spikes (P.rejectSpikes): spike directions of the stack, rotation of this frame's
+   // spikes (STR_spikePattern, STR_frameRotation); only lines and blobs along them are checked
+   var spk = null, stars = null, rot = null, k2;
+   if (P.rejectSpikes !== false && (blobs.length > 0 || lines.length > 0)) {
+      stars = STR_saturatedStars(stack, valid, W, H, STR_num(P.satLevel, 0.95));
+      if (stars.length > 0) spk = STR_spikePattern(stack, valid, W, H, stars);
+      if (spk !== null) {
+         rot = STR_frameRotation(sub, valid, W, H, spk);
+         if (log) {
+            var axs = [];
+            for (k2 = 0; k2 < spk.axes.length; k2++) axs.push(spk.axes[k2].toFixed(2));
+            log("Spike pattern of the stack: " + spk.axes.length + " direction(s) at " + axs.join(", ") + " deg (mod 180, "
+               + spk.nUsed + " star(s)); this frame: " + (rot !== null && rot.delta !== null
+               ? "rotated by " + (rot.delta >= 0 ? "+" : "") + rot.delta.toFixed(2) + " deg (" + rot.sig.toFixed(1) + " noise units)"
+               : "rotation not measured, checked within +-" + STR_SPK_SEARCH + " deg"));
+         }
+      } else if (log) log("Spike pattern: no spike seen around the stars saturated in the stack, spike test off");
+   }
+   // Usable-pixel mask (valid, not saturated, not a star in the stack): lines and the spike test
+   var incl = null;
+   if (lines.length > 0 || (spk !== null && blobs.length > 0)) {
+      incl = new Uint8Array(N);
+      var hp = STR_boxBlur(stack, W, H, STR_HP_RADIUS), thr = 3 * sigma;
+      for (i = 0; i < N; i++) {
+         incl[i] = (valid[i] && !(sp && sp[i] > 0) && (stack[i] - hp[i]) <= thr) ? 1 : 0;
+      }
+      hp = null;
+   }
+   if (spk !== null && blobs.length > 0) {
+      var keepB = [], sb;
+      for (i = 0; i < blobs.length; i++) {
+         sb = STR_spikeBlob(blobs[i], spk, rot, stars, diff, incl, W, H, sigma);
+         if (sb === null) { keepB.push(blobs[i]); continue; }
+         if (log) log("  blob rejected as a diffraction spike: length " + Math.round(blobs[i].len) + " px, centre ("
+            + Math.round(blobs[i].cx) + "," + Math.round(blobs[i].cy) + "), along the spike direction "
+            + ((sb.axis.angle + 180) % 180).toFixed(2) + " deg of the star saturated in the stack at ("
+            + Math.round(sb.star.cx) + "," + Math.round(sb.star.cy) + ")" + STR_symText(sb.sym, sigma));
+      }
+      blobs = keepB;
+   }
 
    // Blob regions (for "only modify detected trails")
    var region = null;
@@ -1503,16 +2098,31 @@ function STR_detectTrails(sub, stack, diff, valid, w, sp, W, H, P, sigma, log, d
       region = STR_maxFilter(region, W, H, grow + feather + 2);
    }
 
-   // Lines: usable-pixel mask (valid, not saturated, not a star in the stack),
-   // refinement, along-track model
+   // Lines: refinement, along-track model
    var lineT = null, nCorr = 0, corr = null;
    if (lines.length > 0) {
-      var incl = new Uint8Array(N), hp = STR_boxBlur(stack, W, H, STR_HP_RADIUS), thr = 3 * sigma;
-      for (i = 0; i < N; i++) {
-         incl[i] = (valid[i] && !(sp && sp[i] > 0) && (stack[i] - hp[i]) <= thr) ? 1 : 0;
-      }
-      hp = null;
       for (i = 0; i < lines.length; i++) STR_refineLine(lines[i], diff, incl, W, H, sigma, null);
+      // 3.2: edge artifacts (P.rejectEdges).  A line running along the border of the data over
+      // STR_BORDER_FRAC of its length or more (STR_borderShare), or whose peak does not exceed the
+      // higher of its two sides by STR_EDGE_K noise units (a step, see STR_refineLine), is not a trail.
+      if (P.rejectEdges !== false) {
+         var keepL = [], Le, bsh, why;
+         for (i = 0; i < lines.length; i++) {
+            Le = lines[i];
+            bsh = STR_borderShare(Le, valid, W, H);
+            if (bsh >= STR_BORDER_FRAC)
+               why = "runs along the data border (" + Math.round(100 * bsh) + " % of its length within "
+                  + STR_BORDER_DIST + " px of it)";
+            else if (Le.edgeMargin < STR_EDGE_K)
+               why = "one-sided edge (peak " + (Le.peak / sigma).toFixed(3) + ", sides " + (Le.sideL / sigma).toFixed(3)
+                  + " / " + (Le.sideR / sigma).toFixed(3) + " sigma/px, margin " + Le.edgeMargin.toFixed(1) + " noise units)";
+            else { keepL.push(Le); continue; }
+            if (log) log("  line rejected: z=" + Le.z.toFixed(1) + ", from ("
+               + Math.round(Le.px + Le.a0 * Le.ux) + "," + Math.round(Le.py + Le.a0 * Le.uy) + ") to ("
+               + Math.round(Le.px + Le.a1 * Le.ux) + "," + Math.round(Le.py + Le.a1 * Le.uy) + "): " + why);
+         }
+         lines = keepL;
+      }
    }
    // 3.0: re-fit the gain/offset match with the trails excluded.  The first fit sees the trail
    // wings (below the 3-sigma clip) and raises the offset of every window the trail crosses,
@@ -1536,6 +2146,42 @@ function STR_detectTrails(sub, stack, diff, valid, w, sp, W, H, P, sigma, log, d
    if (lines.length > 0 && P.wingMode === "noise") {
       var wingMax = Math.round(STR_num(P.wingMax, 120));
       for (i = 0; i < lines.length; i++) STR_extendWings(lines[i], diff, incl, W, H, sigma, wingMax);
+   }
+   // 3.3: trail extent along each line (P.trimLines), then the spike test of the lines (P.rejectSpikes)
+   if (lines.length > 0 && P.trimLines !== false) {
+      // the other detected lines are left out of each line's measurement (a bright trail crossing the
+      // empty part of a line would hold the cut)
+      var inclE = null, offE = function(idx) { inclE[idx] = 0; };
+      for (i = 0; i < lines.length; i++) {
+         var incE = incl;
+         if (lines.length > 1) {
+            inclE = new Uint8Array(incl);
+            for (var oE = 0; oE < lines.length; oE++) {
+               if (oE !== i) STR_corridor(lines[oE], lines[oE].a0, lines[oE].a1, lines[oE].hw + 8.49, W, H, offE);
+            }
+            incE = inclE;
+         }
+         var Lx = lines[i], cut = STR_lineExtent(Lx, diff, incE, W, H, sigma);
+         inclE = null;
+         if (log && (cut[0] > 0 || cut[1] > 0)) log("  line z=" + Lx.z.toFixed(1) + ": no trail signal over "
+            + Math.round(cut[0]) + " px at its start and " + Math.round(cut[1]) + " px at its end, now from ("
+            + Math.round(Lx.px + Lx.a0 * Lx.ux) + "," + Math.round(Lx.py + Lx.a0 * Lx.uy) + ") to ("
+            + Math.round(Lx.px + Lx.a1 * Lx.ux) + "," + Math.round(Lx.py + Lx.a1 * Lx.uy) + ")");
+      }
+   }
+   if (lines.length > 0 && spk !== null) {
+      var keepS = [], sl2;
+      for (i = 0; i < lines.length; i++) {
+         sl2 = STR_spikeLine(lines[i], spk, rot, stars, diff, incl, W, H, sigma);
+         if (sl2 === null) { keepS.push(lines[i]); continue; }
+         var Ls = lines[i];
+         if (log) log("  line rejected as a diffraction spike: z=" + Ls.z.toFixed(1) + ", from ("
+            + Math.round(Ls.px + Ls.a0 * Ls.ux) + "," + Math.round(Ls.py + Ls.a0 * Ls.uy) + ") to ("
+            + Math.round(Ls.px + Ls.a1 * Ls.ux) + "," + Math.round(Ls.py + Ls.a1 * Ls.uy) + "), along the spike direction "
+            + ((sl2.axis.angle + 180) % 180).toFixed(2) + " deg of the star saturated in the stack at ("
+            + Math.round(sl2.star.cx) + "," + Math.round(sl2.star.cy) + ")" + STR_symText(sl2.sym, sigma));
+      }
+      lines = keepS;
    }
    if (lines.length > 0) {
       if (P.lineRemoval !== false) {
@@ -1580,6 +2226,7 @@ function STR_detectTrails(sub, stack, diff, valid, w, sp, W, H, P, sigma, log, d
             + (L.peak / sigma).toFixed(2) + " sigma/px, refined on " + L.nSeg + " x " + L.segLen + " px"
             + (L.nComp > 1 ? ", " + L.nComp + " parallel components" : "")
             + (Math.abs(L.shift) >= 1 ? ", re-centred by " + L.shift.toFixed(1) + " px" : "")
+            + (L.edgeMargin < Infinity ? ", above both sides by " + L.edgeMargin.toFixed(1) + " noise units" : "")
             + (L.pedReplaced ? ", one-sided pedestal fixed at " + L.pedReplaced + " px" : "")
             + (L.wingGuarded ? ", wing model held to the profile in " + L.wingGuarded + " bins" : ""));
       }
@@ -2923,7 +3570,7 @@ var FD_processChannel = FDW_core();
 // Settings written by the standalone Desat dialog
 var STRW_SETTINGS = "BlackRig/SatelliteTrailRemover/v2/";   // old script name, kept: saved settings and caches carry over
 
-// Processing defaults of Desat 3.1 (its STR_defaults)
+// Processing defaults of Desat 3.3 (its STR_defaults)
 var STRW_defaults = {
    blockSize: 64, halfWin: 4, tau: 0.1, clipSigma: 3.0, clipIter: 3, scaledPrior: true,
    satGuard: true, satLevel: 0.95, satGrow: 8, satTrails: true,
@@ -2931,7 +3578,8 @@ var STRW_defaults = {
    growRadius: 3, featherRadius: 2,
    detectEnable: true, detectZ: 15, blobMinLen: 300, blobMinAspect: 10,
    lineRemoval: true, alongWin: 64, restrictToTrails: true,
-   wideTrails: true, wingMax: 120
+   wideTrails: true, wingMax: 120,
+   rejectEdges: true, rejectSpikes: true, trimLines: true
 };
 var STRW_numKeys = [
    "blockSize", "halfWin", "tau", "clipSigma", "clipIter",
@@ -2939,7 +3587,8 @@ var STRW_numKeys = [
    "detectZ", "blobMinLen", "blobMinAspect", "alongWin",
    "satLevel", "satGrow", "wingMax"
 ];
-var STRW_boolKeys = ["scaledPrior", "satGuard", "detectEnable", "lineRemoval", "restrictToTrails", "wideTrails", "satTrails"];
+var STRW_boolKeys = ["scaledPrior", "satGuard", "detectEnable", "lineRemoval", "restrictToTrails", "wideTrails", "satTrails",
+                      "rejectEdges", "rejectSpikes", "trimLines"];
 
 var STRW_NAME = "Satellite trail removal";
 var STRW_DIR  = "detrailed";
@@ -3147,7 +3796,9 @@ function STRW_threadSource() {
 // Memory of one frame in progress: about 30 bytes per pixel and channel (frame,
 // reference match, weights, detection maps), measured in Node.js on the 2.9 core;
 // the same with the 3.0 core (wide trails on: 29.2 instead of 29.0 bytes per pixel) and the
-// 3.1 core (29.3 with a saturated trail in the frame, 29.0 without).
+// 3.1 core (29.3 with a saturated trail in the frame, 29.0 without); the 3.2 spike test
+// adds 1 byte per pixel while it runs, only in frames with an elongated blob; the 3.3
+// spike test keeps the usable-pixel mask (1 byte per pixel) also in frames with a blob only.
 var STRW_BYTES_PER_SAMPLE = 32;
 var STRW_MEMORY_FRACTION = 0.8;   // share of the available physical memory the frames in progress may use
 
@@ -3194,7 +3845,8 @@ function STRW_writeHistory(win, P, st) {
       + " smooth=" + P.smoothRadius + " ramp=" + P.sigmaLow + "-" + P.sigmaHigh
       + " struct=" + P.structTol + " bright=" + P.brightTol + " grow=" + P.growRadius + " feather=" + P.featherRadius
       + " detect=z" + P.detectZ + "/blob" + P.blobMinLen + "x" + P.blobMinAspect
-      + (P.lineRemoval ? "/lines" + P.alongWin : "") + (P.wideTrails ? "/wings" + P.wingMax : "") + "/restrict"
+      + (P.lineRemoval ? "/lines" + P.alongWin : "") + (P.wideTrails ? "/wings" + P.wingMax : "")
+      + (P.trimLines ? "/extent" : "") + (P.rejectEdges ? "/noedge" : "") + (P.rejectSpikes ? "/nospike" : "") + "/restrict"
       + " trail=" + (st.hasTrail ? "yes" : "no") + "(" + st.nLines + "L," + st.nBlobs + "B)"
       + " touched=" + st.nAny + "px";
    var keywords = win.keywords, kept = [], i;
@@ -4362,10 +5014,78 @@ function STRW_checkApi(engine) {
       throw new Error("DebandDesat_WBPP " + DD_VERSION + " needs WBPP 3.1.2; missing: " + missing.join(", "));
 }
 
+// Light groups integrated with fast integration: {automatic: [names], chosen: [names]}.  Fast
+// integration has no registration step, so the trail step cannot run on them.  WBPP's
+// "Automatic integration mode" (on by default) switches every light group of 200 frames or more
+// (BPP.Defaults.autoFastIntegrationThreshold) to fast integration: "automatic".  Fast integration
+// set by hand on a group, or WBPP's fast mode: "chosen".  Empty when this WBPP has no
+// post-calibration groups to read.
+function STRW_fastGroups(engine) {
+   var r = { automatic: [], chosen: [] }, gm = engine.groupsManager, gs = null, i, g, fi, name;
+   if (!gm || typeof gm.groupsForMode !== "function" || typeof BPP === "undefined" || !BPP.GroupingMode) return r;
+   try { gs = gm.groupsForMode(BPP.GroupingMode.POST); } catch (x) { gs = null; }
+   if (!gs || typeof gs.length !== "number") return r;
+   for (i = 0; i < gs.length; i++) {
+      g = gs[i];
+      if (!g || g.isActive === false) continue;
+      if (typeof ImageType !== "undefined" && g.imageType != ImageType.Light) continue;
+      if (BPP.AssociatedChannel && g.associatedRGBchannel === BPP.AssociatedChannel.COMBINED_RGB) continue;
+      fi = g.fastIntegrationData;
+      if (!fi || fi.enabled !== true) continue;
+      try { name = g.toShortString(); } catch (x2) { name = "filter " + g.filter; }
+      (fi.automatic === true ? r.automatic : r.chosen).push(name);
+   }
+   return r;
+}
+
+// Operations queued first (before calibration) for the fast-integration groups: groups switched by
+// the automatic mode stop the run, so that no master is integrated with its trails unnoticed;
+// groups set by hand only get a warning.
+function STRW_fastBlocks(engine, fast) {
+   var out = [], k;
+   if (fast.automatic.length > 0) {
+      var stop = new OperationBlock;
+      stop.name = STRW_NAME;
+      stop.run = function(env, requestInterruption) {
+         var t = "WBPP's Automatic integration mode switched these light groups to fast integration, "
+            + "which has no registration step: their trails would not be removed";
+         console.criticalln("<end><cbr><br>*** " + STRW_NAME + ": " + t + ":");
+         for (k = 0; k < fast.automatic.length; k++) console.criticalln("***    <raw>" + fast.automatic[k] + "</raw>");
+         console.criticalln("*** The run is stopped before calibration. Uncheck Automatic integration mode, or set "
+            + "the integration mode of these groups yourself (fast integration set by hand is accepted; "
+            + "its frames keep their trails).");
+         if (engine.processLogger && typeof engine.processLogger.addError === "function")
+            engine.processLogger.addError(STRW_NAME + ": run stopped: " + t + " (" + fast.automatic.join("; ") + ").");
+         this.statusMessage = "run stopped: light group(s) switched to fast integration";
+         requestInterruption();
+         return OperationBlockStatus.FAILED;
+      };
+      out.push({ operation: stop, params: undefined });
+   } else if (fast.chosen.length > 0) {
+      out.push(STRW_logBlock(function(env) {
+         var t = "fast integration is set on these light groups (no registration step): their trails are not removed";
+         console.warningln("<end><cbr>** Warning: " + STRW_NAME + ": " + t + ":");
+         for (k = 0; k < fast.chosen.length; k++) console.warningln("**    <raw>" + fast.chosen[k] + "</raw>");
+         if (engine.processLogger && typeof engine.processLogger.addWarning === "function")
+            engine.processLogger.addWarning(STRW_NAME + ": " + t + " (" + fast.chosen.join("; ") + ").");
+      }, {}));
+   }
+   return out;
+}
+
 // Inserts one trail-removal step per registered group after the last registration
-// (and its log footer), before local normalization and integration.
+// (and its log footer), before local normalization and integration.  Fast-integration groups:
+// see STRW_fastGroups.
 function STRW_insert(engine) {
-   var Q = engine.operationQueue, ops = Q.operations, i, o, last = -1, groups = [];
+   var Q = engine.operationQueue, ops = Q.operations, i, o, last = -1, groups = [], msg = [];
+   var fast = STRW_fastGroups(engine), front = STRW_fastBlocks(engine, fast);
+   if (fast.automatic.length > 0)
+      msg.push(STRW_NAME + ": WBPP's Automatic integration mode switched " + fast.automatic.length + " light group(s) "
+         + "to fast integration, which has no registration step: the run will stop before calibration. Uncheck "
+         + "Automatic integration mode, or set the integration mode of these groups yourself.");
+   else if (fast.chosen.length > 0)
+      msg.push(STRW_NAME + ": fast integration is set on " + fast.chosen.length + " light group(s): their trails "
+         + "are not removed (no registration step).");
    var RegOp = engine.RegistrationOperation;
    for (i = 0; i < ops.length; i++) {
       o = ops[i].operation;
@@ -4375,7 +5095,13 @@ function STRW_insert(engine) {
       }
    }
    if (last < 0) {
-      engine.pipelineBuilderWarning = STRW_NAME + ": no registration in this pipeline, nothing to clean.";
+      msg.push(STRW_NAME + ": no registration in this pipeline, nothing to clean.");
+      if (front.length > 0) {
+         var all0 = front.concat(ops);
+         Q.operations = [];
+         for (i = 0; i < all0.length; i++) Q.addOperation(all0[i].operation, all0[i].params);
+      }
+      engine.pipelineBuilderWarning = msg.join(" | ");
       return;
    }
    var at = last + 1;
@@ -4396,12 +5122,13 @@ function STRW_insert(engine) {
       if (engine.WS && engine.WS.registration) engine.WS.registration.size += g.frameSize();
       if (typeof g.isDrizzleEnabled === "function" && g.isDrizzleEnabled()) drizzle = true;
    }
-   var all = ops.slice(0, at).concat(mine).concat(ops.slice(at));
+   var all = front.concat(ops.slice(0, at)).concat(mine).concat(ops.slice(at));
    Q.operations = [];
    for (i = 0; i < all.length; i++) Q.addOperation(all[i].operation, all[i].params);
    if (drizzle)
-      engine.pipelineBuilderWarning = STRW_NAME + ": drizzle is enabled. Trails are also removed from the frames "
-         + "drizzle integration reads (cleaned copies in detrailed/<group>/drizzle).";
+      msg.push(STRW_NAME + ": drizzle is enabled. Trails are also removed from the frames "
+         + "drizzle integration reads (cleaned copies in detrailed/<group>/drizzle).");
+   engine.pipelineBuilderWarning = msg.join(" | ");
 }
 
 // Inserts one deband step per light group of the calibration grouping, after the

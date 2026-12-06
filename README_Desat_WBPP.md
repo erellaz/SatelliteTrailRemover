@@ -5,7 +5,7 @@ WBPP runs its standard light pipeline with one extra step per light group, after
 local normalization and integration. That step removes satellite trails from the registered frames, so local
 normalization and the master light are computed from cleaned frames.
 
-Version 1.6 · core: Desat 3.1 · Author: Erellaz · License: MIT
+Version 1.8 · core: Desat 3.3 · Author: Erellaz · License: MIT
 
 Run inside PixInsight 1.9.6 with WBPP 3.2.0 (its source files are labelled 3.1.2): version 1.2 in WBPP's automation
 mode on 12 real 100-Mpx frames and from the WBPP dialog on 213 frames in four filters, and version 1.3 from the WBPP
@@ -23,6 +23,18 @@ Version 1.6 carries the Desat 3.1 core: saturated trails are removed (option *Re
 standalone script, on by default; see `README_Desat.md`). Its core was tested in a Node.js harness on real frames with
 saturated trails added, and the builder passes the Node.js tests below. It has not yet run inside PixInsight.
 
+Version 1.7 carries the Desat 3.2 core: lines along the border of the data, one-sided steps and diffraction spikes are
+no longer removed as trails (options *Reject edge artifacts* and *Reject diffraction spikes* of the standalone script,
+on by default; see `README_Desat.md`). A light group that WBPP's *Automatic integration mode* switched to fast
+integration now stops the run (see [Fast integration](#fast-integration)). Its core was tested in a Node.js harness on
+real frames, and the builder passes the Node.js tests below. It has not yet run inside PixInsight.
+
+Version 1.8 carries the Desat 3.3 core: a detected line is removed only where its trail is (option *Stop line removal
+where the trail ends* of the standalone script, on by default), and the diffraction spike test measures the spike
+directions in the reference and each frame's rotation, and checks lines as well as blobs, only along those directions
+(see `README_Desat.md`). Its core was tested in the Node.js harness on 48 real frames, and the builder passes the
+Node.js tests below. It has not yet run inside PixInsight.
+
 ## What the step does
 
 For each registered light group:
@@ -32,14 +44,16 @@ For each registered light group:
    data. Pixel rejection removes the trails, so this stack is trail-free. It is
    saved as `<output>/detrailed/<group>/STR_reference.xisf`.
 2. **Detection and removal.** Each registered frame is matched to the reference and searched for trails. This is the
-   method of Desat 3.1, unchanged:
+   method of Desat 3.3, unchanged:
    - adaptive match of the reference to the frame;
    - line and elongated-blob detection;
    - along-track removal, including double or parallel trails;
    - wide trails: each line widened until its faint wings drop to the noise (option *Follow faint trail wings* of
      the standalone script, on by default);
    - saturated trails: a saturated patch on the sky of the reference is replaced by the matched reference, and one at
-     least 50 px long is a detection by itself (option *Remove saturated trails*, on by default).
+     least 50 px long is a detection by itself (option *Remove saturated trails*, on by default);
+   - false detections rejected: lines along the border of the data, one-sided steps, and short blobs on the axis of a
+     star saturated in the reference (options *Reject edge artifacts* and *Reject diffraction spikes*, on by default).
 3. **Hand-over to WBPP.** A frame with a trail gets a cleaned copy with the same file name in
    `<output>/detrailed/<group>/`, and WBPP continues with that copy. A frame without a trail is not written, and WBPP keeps
    using its registered file.
@@ -81,7 +95,8 @@ Cleaning 37 frames, 5 at a time (one thread per frame; a frame's log appears whe
 
 The memory figure was measured in Node.js on the 2.9 core, and the 3.0 core needs the same peak (measured on a frame
 with two trails: 29.2 instead of 29.0 bytes per pixel on top of the frame and the reference), and so does the 3.1 core
-(29.3 on a frame with a saturated trail). Inside PixInsight it has not been measured separately.
+(29.3 on a frame with a saturated trail). The 3.2 spike test adds 1 byte per pixel while it runs, only on a frame
+with an elongated blob. Inside PixInsight it has not been measured separately.
 
 Frame-parallel scaling of the 2.9 core was measured in Node.js (same V8 engine) on an i9-13900KS with 128 GB,
 on a real 11664×8750 frame. Every run gave the same modified pixels as the serial run.
@@ -132,10 +147,11 @@ Desat):
 2. Close it with OK, which saves the settings (with no image open it then stops with "No stack image selected").
    Cancel does not save them.
 
-The WBPP step reads them each time it runs. Without saved settings it uses the 3.1 defaults. Settings saved by
+The WBPP step reads them each time it runs. Without saved settings it uses the 3.2 defaults. Settings saved by
 version 2.9 of the standalone script have no wide-trail entries, so the step uses the 3.0 default for those (*Follow
 faint trail wings* on, 120 px). Settings saved before 3.1 have no *Remove saturated trails* entry, so the step uses the
-3.1 default (on). The console logs which settings were used.
+3.1 default (on). Settings saved before 3.2 have no *Reject edge artifacts* and *Reject diffraction spikes* entries,
+so the step uses the 3.2 defaults (on). The console logs which settings were used.
 
 Two options are always on in WBPP: trail detection, and *modify only detected trails*. Only frames with a
 detected trail are rewritten.
@@ -183,7 +199,9 @@ Results are kept in WBPP's execution cache, so **Purge cache** in WBPP clears th
 
 After an update to version 1.4, the first run processes all frames again: the results of the 3.0 core differ from
 those of 2.9, so the cache of earlier versions is not reused. The same happens after an update to 1.6 (core 3.1),
-although only frames with a saturated trail get a different result. The reference is reused.
+although only frames with a saturated trail get a different result, after an update to 1.7 (core 3.2), although
+only frames with a rejected edge line or spike get a different result, and after an update to 1.8 (core 3.3), although
+only frames with a line that ends inside the frame or a spike get a different result. The reference is reused.
 
 Frames processed in an earlier run are not reprocessed when frames are added to the group. The reference changes
 only slightly in that case.
@@ -232,6 +250,15 @@ frames, plus reading three frames and writing one. This runs on the main thread,
 
 After a first drizzle run, compare the drizzle master with the master light where frames had trails.
 
+## Fast integration
+
+A light group integrated with WBPP's fast integration has no registration step, so the trail step cannot run on it.
+WBPP's *Automatic integration mode* (on by default) switches every light group of 200 frames or more to fast
+integration. From version 1.7, such a group stops the run before anything is calibrated, with a message that names
+the group; before, its master was integrated with its trails, and nothing said so. Uncheck *Automatic integration
+mode*, or set the integration mode of the group yourself. Fast integration set by hand on a group (or WBPP's fast mode)
+is accepted with a warning: that group keeps its trails, the other groups are cleaned.
+
 ## Limitations
 
 - **Drizzle.** Frames with a trail are also cleaned for drizzle (see [Drizzle](#drizzle)), except with distortion
@@ -249,7 +276,8 @@ After a first drizzle run, compare the drizzle master with the master light wher
   that the standalone WBPP mode uses. The step matches gain and offset locally, so it does not depend on either.
 - **Small groups.** A group needs at least 3 frames, or no reference can be built. With very few frames, rejection
   in the reference is weak.
-- **Skipped groups.** Fast-integration groups and recombined RGB groups have no registration step and are not processed.
+- **Skipped groups.** Fast-integration groups and recombined RGB groups have no registration step and are not processed
+  (see [Fast integration](#fast-integration)).
 - **Folders cleaned in place earlier.** If the output folder was cleaned in place by the standalone script's WBPP mode
   (`.sat` originals), run its **Restore originals** first, so that `registered/` holds WBPP's own files again.
 - **Disk use.** One reference per group (one frame's size) plus a copy of each trailed frame and its `.xdrz`, and
@@ -362,10 +390,12 @@ meridian-flipped one, the median offset was below 0.01 px.
 
 The test does not exercise PixInsight's own ImageIntegration, file I/O, `Thread` or the WBPP GUI. Its threads run one
 after another, so it does not measure speed. The PixInsight runs described above cover that side, including runs from
-the WBPP dialog (version 1.3; versions 1.4 to 1.6 have not yet run inside PixInsight).
+the WBPP dialog (version 1.3; versions 1.4 to 1.8 have not yet run inside PixInsight).
 
-The removal of saturated trails (core 3.1) is tested on its own by `tests/test_saturated_trail.js` (see
-`README_Desat.md` for the results on real frames).
+The removal of saturated trails (core 3.1) is tested on its own by `tests/test_saturated_trail.js`, and the rejection of
+edge artifacts and diffraction spikes (core 3.2) by `tests/test_false_detections.js` (see `README_Desat.md` for the
+results on real frames). `test_builder.js` also checks the fast-integration guard: a group switched by the automatic
+mode stops the run before any other step, a group set by hand only gives a warning.
 
 ## License
 

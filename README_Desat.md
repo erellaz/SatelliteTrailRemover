@@ -2,7 +2,7 @@
 
 A PixInsight script (PJSR) that removes satellite trails from **registered sub-exposures** by comparing each sub with a reference stack. That referenced stack should be computed with a high rejection clipping (eg: Windsorized Sigma Clipping with 2.5 sigma, data dependant), so it is clean, with no satellite trails. Then the script cleans the trails out of each afected lights, in a corridor along each trail, performing adaptive subtraction so the underlying data is not affected. Then you can integrate those cleaned lights again, but with no (or a very gentle) pixel rejection and keep the faint signal without trails showing.
 
-Version 3.1 · Author: Erellaz · License: MIT
+Version 3.3 · Author: Erellaz · License: MIT
 
 ## How it works
 
@@ -12,6 +12,9 @@ Version 3.1 · Author: Erellaz · License: MIT
 4. **Removal.** Bright trail cores are replaced pixel by pixel by the matched stack, which also follows flares. Faint trails are removed with a model averaged along the track, which keeps the sub's own noise. The corridor around each line follows the measured cross-profile of the trail, so **double trails** (satellites in formation, aircraft with two lights) are removed whole. Stars, saturated cores, and halos of bright stars are protected by structure, brightness and saturation tolerances.
 5. **Wide trails** (3.0, option *Follow faint trail wings*, on by default). A bright trail has faint wings far wider than its core: with 2.9, bright trails left up to 0.3σ per pixel just outside the corridor, fading over the next 50 px or so. Each detected line is widened until its mean cross-profile, measured over the whole line, drops to the noise (up to *Max wing width*, 120 px). The local gain and offset are then fitted again with the trails left out, since the first fit had absorbed part of the wings. The along-track model is guarded against stars at the corridor edges, which would otherwise be smeared along the track and subtracted as dark spots or streaks.
 6. **Saturated trails** (3.1, option *Remove saturated trails*, on by default). A trail bright enough to saturate the sensor used to stay in the frame: the saturation guard protected every saturated pixel, because the residual of a saturated star core means nothing. Now a patch saturated in the sub but not in the stack is protected only if it lies on a star of the stack (at least half of its pixels well above the local sky of the stack). Any other saturated patch is on the sky: the sub holds no information there, so it is replaced by the matched stack, like any bright trail core, even close to a star. A saturated patch at least 50 px long counts as a detected trail by itself, so a short saturated segment that the line and blob tests miss is still removed. Pixels saturated in the stack stay protected.
+7. **Fewer false detections** (3.2, options *Reject edge artifacts* and *Reject diffraction spikes*, on by default). A registered frame often falls off over its last 100 px or so before its registration border; the local match leaves a faint positive band at the start of that fall-off, parallel to the border, which the line search took for a trail. A detected line is now rejected when, over at least 60 % of its length, there is no data within 160 px on one side of it, or when it stands above the sky on one side only (a step). Diffraction spikes are no longer removed as trails (see 9). The edge and spike tests were suggested by those of [StarlinkSweeper](https://github.com/jps-34/StarlinkSweeper).
+8. **Trail extent** (3.3, option *Stop line removal where the trail ends*, on by default). A line is searched across the whole frame, and up to 3.2 it was also removed from one edge of the frame to the other. Where a trail starts or stops inside the frame, the along-track model then ran over the empty rest of the line and removed the positive half of the noise there. The trail's level is now measured every 64 px along the line, with the line's own cross-profile as a matched filter. A stretch at either end is left untouched when it is at least 1024 px long, holds no bright part, and is clearly fainter than the rest of the trail (its median level below the largest of 2 noise units, 3 % of the rest and 0.03σ per pixel, and 2 noise units below the rest). 256 px are kept beyond the cut. A faint, noisy line whose end cannot be told from the rest is removed whole, as before.
+9. **Diffraction spikes** (3.2, improved in 3.3, option *Reject diffraction spikes*, on by default). Spikes are centrosymmetric, so all spike directions show around the stars saturated in the stack as peaks of the angular profile that appear on both sides of the star. They are measured there, whatever the number of spikes and their angles: 4 at 90° (two vanes), 6 at 60° (three vanes), 6 + 2 (segmented mirror with a strut). A refractor shows none, and the test is then off. Registration undoes a camera rotator's tolerance, but a telescope can have one spike orientation per side of the meridian (1.4° on the NGC 1760 data). So each frame's own rotation is measured too, from its spikes around the same stars. Only a line or blob within 0.5° of one of the frame's spike directions is checked. It is a spike, and is not removed, when it passes through a star saturated in the stack, its signal stays within 1500 px of that star, and the residual is bright on both sides of the star (a trail that ends at the star is one-sided).
 
 The full description, with equations, figures and validation, is in [`Desat_how_it_works.docx`](Desat_how_it_works.docx).
 
@@ -55,6 +58,8 @@ The defaults are a good starting point. The main knob is **Line threshold (z)** 
 
 *Remove saturated trails* (in the saturation guard settings) is on by default. Turn it off to protect every saturated pixel, as 3.0 did.
 
+*Reject edge artifacts* and *Reject diffraction spikes* (in *Trail Detection*) are on by default. Turn both off, and *Stop line removal where the trail ends* too, to get the 3.1 results exactly. *Stop line removal where the trail ends* alone off removes every line from one edge of the frame to the other, as 3.2 did.
+
 *Follow faint trail wings* (in *Trail Detection*) is on by default. Turn it off to get the 2.9 results exactly, for example to compare. *Max wing width* (default 120 px) limits how far a line may be widened.
 
 ## Results on real data
@@ -88,6 +93,54 @@ The script ran inside PixInsight (v2.7) in WBPP mode on 140 registered 102-Mpx f
 - **Frames without a saturated trail:** the result is the same as 3.0, except at such specks inside a detected trail. With an unsaturated control trail added to the same frames, 3.0 and 3.1 gave identical results.
 - **Speed and memory:** unchanged (29.3 instead of 29.0 bytes per pixel on a frame with a saturated trail).
 
+### Version 3.2 (fewer false detections)
+
+3.2 was tested in the same Node.js harness on the 69 frames of NGC 1760 that 3.1 modified or that hold a satellite
+trail, but has not yet run inside PixInsight. Each detection had been classified beforehand by a test independent of
+Desat, on the residual of the frame minus a high-rejection stack (a satellite is coherent along its whole track and
+never repeats from frame to frame).
+
+- **Lines along the data border:** 3.1 removed a faint line along the bottom of 27 frames (OIII, Blue, Green, Lum),
+  the same place in every frame. These frames fall off over their last 100 px or so before a registration border
+  tilted by about 1°; the local match leaves a faint positive band at the start of that fall-off, 42 to 109 px
+  inside the border. 3.2 rejects all 31 such lines (two in 4 of the frames). On their sampled length, 69 % to 100 %
+  had no data within 160 px on one side; on the satellite trails, 40 % at most.
+- **One more edge line**, along the top of a Lum frame (y ≈ 54), is rejected too. The independent test had counted
+  it as a satellite, but it is an artifact of the debanding: the same registered frame without debanding shows
+  nothing there (−0.08σ against +0.33σ).
+- **Diffraction spikes:** the 3 spike blobs of the bright star at (2186, 1268), in meridian-flipped Lum frames, are
+  rejected, and no other blob.
+- **No satellite trail lost:** every other satellite detected by 3.1 is still detected.
+- **One-sided steps:** no line of these frames was rejected by this test alone; it is checked on synthetic steps
+  (`tests/test_false_detections.js`).
+- **Unchanged elsewhere:** of the 69 frames, 48 are still modified (3.1: 69). The 41 frames where nothing was
+  rejected are bit-identical to 3.1, and so are 12 frames run with both options off.
+- **Still detected (not satellites):** a static vertical line through the bright star in one Red frame (a spike,
+  rejected by 3.3), two blobs on the first row of the frame, two lines without trail signal, and a spike segment
+  lying inside a satellite's corridor.
+
+### Version 3.3 (trail extent, spike directions)
+
+3.3 was tested in the same Node.js harness on the 48 frames of NGC 1760 in which a WBPP run of 3.2 (inside
+PixInsight) had found a trail, but has not yet run inside PixInsight itself.
+
+- **Trails that stop inside the frame:** in 3 frames, 3.2 removed a line over 1,900 to 5,700 px where the frame holds no
+  trail: two trails that stop in the middle of the frame (Lum, Green) and one that starts there (Lum). 3.3 stops the
+  removal where the trail ends. On the pixels 3.3 no longer touches (69,000 to 448,000 per frame), 3.2 had removed
+  0.07σ to 0.14σ per pixel on average: noise, not trail.
+- **Diffraction spike in a meridian-flipped frame:** the line 3.2 removed along the vertical spike of the bright star at
+  (2186, 1268) in a Red frame, taken after the meridian flip, is rejected. The Red stack shows spike directions at
+  89.6°, 179.0° and 0.5° (the last two are the two sides of the meridian, 1.5° apart; the registration matrices give
+  1.4° between the two sides); this frame's spikes, measured from the frame itself, are rotated by +0.95° from the
+  stack's, and the line runs at 90.5°. The residual is bright on both sides of the star (1.2σ and 1.0σ per pixel).
+- **No trail lost:** every other line and blob is still detected, and the 44 other frames are bit-identical to 3.2.
+  Two faint, wide lines (z 16.5 and 16.6) whose ends cannot be told from the rest are removed whole, as with 3.2.
+- **Spike pattern:** found in the stacks of Lum, Red, Green, Blue and Hα (2 or 3 directions); none in OIII and SII,
+  where the spike test is then off.
+- **Synthetic tests** (`tests/test_extent_spikes.js`): patterns of 4, 6 and 6 + 2 spikes at arbitrary angles are found
+  to 0.01°, a frame rotation of −0.8° or +1.4° to 0.01°, and a short trail that ends at a saturated star along a spike
+  direction is still removed (3.2 dropped it as a spike).
+
 ## Limitations
 
 - **Drizzle:** this script cleans the registered frames only, and drizzle integration reads the calibrated frames, so trails
@@ -106,6 +159,8 @@ PixInsight with the PJSR runtime. The script is written in ECMAScript 5 and has 
 
 | Version | Changes |
 |---|---|
+| 3.3 | Trail extent (option *Stop line removal where the trail ends*, on by default): a line is removed only where its trail is. Diffraction spikes: spike directions measured in the stack (any number, any angles) and each frame's rotation, lines checked as well as blobs but only along those directions, residual required on both sides of the star. |
+| 3.2 | Fewer false detections (options *Reject edge artifacts* and *Reject diffraction spikes*, on by default): lines along the border of the data and one-sided steps are not trails; short blobs on the axis of a star saturated in the stack are diffraction spikes. Edge and spike tests suggested by StarlinkSweeper. Off = 3.1 results. |
 | 3.1 | Saturated trails removed (option *Remove saturated trails*, on by default): a patch saturated in the sub only is protected only if it lies on a star of the stack; on the sky it is replaced by the matched stack, and a patch at least 50 px long is a detection by itself. Off = 3.0 results. |
 | 3.0 | Wide trails (option *Follow faint trail wings*, on by default; *Max wing width* 120 px): each line widened down to the noise, match re-fitted without the trails, along-track model guarded against stars at the corridor edges. Off = 2.9 results. |
 | 2.9 | Double and parallel trails: the corridor is measured on the cross-profile (±96 px), re-centred on the trail and includes parallel components; half-width up to 60 px. |

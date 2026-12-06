@@ -16,7 +16,9 @@ By contributing you agree that your contribution is released under the project's
 | `Deband.js` | Standalone banding removal script (Script › BlackRig › Deband). Saves the parameters used by the deband step of `DebandDesat_WBPP.js`. Its own core (`FD_` functions, between the same markers). |
 | `DebandDesat_WBPP.js` | The WBPP builder with two steps: Deband before registration, and the trail step of `Desat_WBPP.js` after it. Built from that file (trail step, verbatim) and Deband 2.1's core (verbatim). |
 | `Deband_WBPP.js` | The WBPP builder with the deband step only. **Generated** from `DebandDesat_WBPP.js` by `tools/make_Deband_WBPP.py` (Python 3): never edit it by hand; run the tool after any change of `DebandDesat_WBPP.js`. |
-| `tests/test_builder.js` | End-to-end test of the WBPP trail step in Node.js (92 checks), drizzle included; runs on `Desat_WBPP.js` and on `DebandDesat_WBPP.js`. |
+| `tests/test_builder.js` | End-to-end test of the WBPP trail step in Node.js (99 checks), drizzle and the fast-integration guard included; runs on `Desat_WBPP.js` and on `DebandDesat_WBPP.js`. |
+| `tests/test_false_detections.js` | Test of the false-detection rules of Desat 3.2 and 3.3 (10 checks): unit checks of the border, side-level and spike rules, then a synthetic frame with a fall-off along a tilted registration border, the four diffraction spikes of a star saturated in the stack rotated by 1.4° in the frame, a faint full-length trail and a short bright segment. Fails on Desat 3.1. |
+| `tests/test_extent_spikes.js` | Test of Desat 3.3 (15 checks): spike patterns with 4, 6 and 6 + 2 spikes at arbitrary angles and none on a star without spikes, the rotation of a frame's spikes, the trail extent along a line (a trail that stops, a faint full-length trail, star blips), then a synthetic frame with a trail that stops in the middle, rotated spikes and a short trail that ends at the star along a spike direction (kept as a trail). Fails on Desat 3.2. |
 | `tests/test_saturated_trail.js` | Test of the removal of saturated trails (11 checks) on a synthetic frame: a full-length trail across a star saturated in the stack, a faint trail with a saturated flare, a short saturated segment at the frame edge; saturated star cores untouched; option off = 3.0; no change without a saturated trail. Fails on Desat 3.0. |
 | `tests/test_drizzle.js` | Test of the drizzle code of the trail step (22 checks): `.xdrz` reading and rewriting, and the mapping of the removed trail back to the frame drizzle reads, on frames registered with real rotations. Also checks that the section is identical in both builders. |
 | `tests/test_adaptivesubtraction.js` | Test suite of `AdaptiveSubtraction.js` (17 checks): use cases, star test, robust norms, masks, speed. Writes `results.json`, the source of every number in `AdaptiveSubtraction_how_it_works.docx`. |
@@ -54,7 +56,9 @@ node tests/check_core.js Deband.js Deband_WBPP.js
    the stack (3.1, `P.satTrails`) gets w = 1 instead (replaced by the matched stack), and one at least 50 px long is
    added to the detected trails (`STR_satTrailRegion`).
 4. **Detection** (`STR_detectTrails`): Radon line search on the binned residual, elongated-blob test, line
-   refinement (including double and parallel trails), along-track trail model (`STR_lineModel`).
+   refinement (including double and parallel trails), rejection of edge artifacts (3.2), trail extent along each
+   line (3.3, `STR_lineExtent`), diffraction spike test along the spike directions measured in the stack (3.3,
+   `STR_spikePattern`, `STR_frameRotation`, `STR_spikeLine`, `STR_spikeBlob`), along-track trail model (`STR_lineModel`).
 5. **Correction**: cleaned = frame − (w·r + (1 − w)·T) inside the detected trails only. Frames without a trail
    are not modified.
 
@@ -121,6 +125,8 @@ node --max-old-space-size=8000 tests/test_debanddesat.js DebandDesat_WBPP.js <em
 node --max-old-space-size=8000 tests/test_debanddesat.js Deband_WBPP.js <empty work folder>
 node tests/test_drizzle.js
 node --max-old-space-size=8000 tests/test_saturated_trail.js Desat.js
+node --max-old-space-size=8000 tests/test_false_detections.js Desat.js
+node --max-old-space-size=8000 tests/test_extent_spikes.js Desat.js
 node tests/test_adaptivesubtraction.js --out <folder>
 ```
 

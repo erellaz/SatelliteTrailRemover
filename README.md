@@ -17,7 +17,7 @@ In WBPP (Pipeline tab › Pipeline builder) you select one builder: `Desat_WBPP.
 
 This repository is the complete release: every script and document of Desat, Deband and AdaptiveSubtraction.
 
-Desat 3.1 · Desat_WBPP 1.6 · Deband 2.1 · DebandDesat_WBPP 1.2 · Deband_WBPP 1.0 · TrailBlink 1.2 · AdaptiveSubtraction 1.2 · Author: Erellaz · License: MIT
+Desat 3.2 · Desat_WBPP 1.7 · Deband 2.1 · DebandDesat_WBPP 1.3 · Deband_WBPP 1.0 · TrailBlink 1.2 · AdaptiveSubtraction 1.2 · Author: Erellaz · License: MIT
 
 [![Watch the video: Deband and Desat in WBPP, then TrailBlink (2:35)](images/video_poster.jpg)](https://videopress.com/v/iJiMGTO4)
 
@@ -86,7 +86,7 @@ The goal of the project was a satellite trail removal solution with the followin
 - no false positive,
 - and a removal that reveals the underlying data, when possible.
 
-There was another problem: my Moravian C5-100 exhibits some slight sensor banding on underexposed images, and I had developed an efficient [Fourier deband](https://github.com/erellaz/Fourier_Deband_for_PixInsight) to take care of the problem. I wanted the deband to be deployed (optionally) alongside the satellite remover in a WBPP style workflow, because I believe both belong to the pre-stack workflow.
+There was another problem: my Moravian C100 exhibits some slight sensor banding on underexposed images, and I had developed an efficient [Fourier deband](https://github.com/erellaz/Fourier_Deband_for_PixInsight) to take care of the problem. I wanted the deband to be deployed (optionally) alongside the satellite remover in a WBPP style workflow, because I believe both belong to the pre-stack workflow.
 
 ## Method
 
@@ -134,7 +134,14 @@ And of course there is the limit of not having enough frames for the winsorized 
 
 ## Requirements and test status
 
-Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows.
+Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows. DebandDesat_WBPP and Deband_WBPP have not yet run inside
+PixInsight: they were tested in Node.js against WBPP's own pipeline code, with mocks of the PixInsight classes. The
+drizzle support of Desat_WBPP 1.5 and DebandDesat_WBPP 1.1 (trails also removed from the frames drizzle reads) has
+not yet run inside PixInsight either: it was tested in Node.js, with mocks and on the frames of a real WBPP run. Nor has
+the removal of saturated trails of Desat 3.1 (in the WBPP builders from Desat_WBPP 1.6 and DebandDesat_WBPP 1.2): it was
+tested in Node.js, on real frames with saturated trails added. Nor has the rejection of edge artifacts and diffraction
+spikes of Desat 3.2, or the fast-integration guard of Desat_WBPP 1.7 and DebandDesat_WBPP 1.3: they were tested in
+Node.js, the rejection on real frames.
 
 ## Files in this repository
 
@@ -163,7 +170,7 @@ Tested with PixInsight 1.9.6 and WBPP 3.2.0 on Windows.
 | `LICENSE.txt` | MIT license. |
 | `CONTRIBUTING.md`, `tests/`, `tools/` | For developers: how the code is organised, the PixInsight rules it must follow, and the tests to run before submitting a change. Not needed to use the scripts. |
 
-Use the versions together, as shipped: Desat_WBPP 1.6 or DebandDesat_WBPP 1.2 with Desat 3.1, and DebandDesat_WBPP 1.2
+Use the versions together, as shipped: Desat_WBPP 1.7 or DebandDesat_WBPP 1.3 with Desat 3.2, and DebandDesat_WBPP 1.3
 and Deband_WBPP 1.0 with Deband 2.1.
 
 ## Script names
