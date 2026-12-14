@@ -1,4 +1,4 @@
-[![DOI](https://zenodo.org/badge/github/1425775842.svg)](https://doi.org/10.5281/zenodo.25131001)  
+[![DOI](https://zenodo.org/badge/github/1459103005.svg)](https://doi.org/10.5281/zenodo.25130870)  
 
 # DebandDesat for PixInsight
 
