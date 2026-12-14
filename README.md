@@ -1,3 +1,5 @@
+[![DOI](https://zenodo.org/badge/github/1425775842.svg)](https://doi.org/10.5281/zenodo.25131001)  
+
 # DebandDesat for PixInsight
 
 Removes CMOS banding and satellite trails from your light frames, on frames you open yourself, in batch, or inside
